@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.20.0")]
-[assembly: AssemblyFileVersion("1.1.20.0")]
+[assembly: AssemblyVersion("1.1.21.0")]
+[assembly: AssemblyFileVersion("1.1.21.0")]
 
 namespace LocModelDownloader
 {
@@ -1396,6 +1396,13 @@ namespace LocModelDownloader
                     System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
                 check(go != null && go.ReturnType == typeof(void),
                     "继续未完成：点继续后会关闭弹窗（Go 不是异步下载循环）");
+                System.Reflection.FieldInfo mode = typeof(ResumeForm).GetField("SourceMode");
+                check(mode != null && mode.IsPublic && mode.FieldType == typeof(int),
+                    "继续未完成：断点窗能带出来源选择");
+                System.Reflection.MethodInfo onMs = typeof(Core).GetMethod("RepoOnModelScope",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+                check(onMs != null && onMs.ReturnType == typeof(bool),
+                    "续传来源：能判断仓库是否在魔塔");
             }
             catch (Exception e) { fail++; if (log != null) log("FAIL  续传界面结构检查异常: " + e.Message); }
 
@@ -1988,9 +1995,44 @@ namespace LocModelDownloader
             catch { return 0; }
         }
 
-        public static int HeadUrl(string url)
+        // 魔塔（国内 CDN）通常比 hf-mirror 快一到两个数量级：续传前先问一下仓库在不在魔塔
+        static readonly Dictionary<string, bool> msRepoCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        public static bool RepoOnModelScope(string repo)
         {
+            string key = NormRepo(repo);
+            if (string.IsNullOrEmpty(key)) return false;
+            lock (msRepoCache)
+            {
+                bool cached;
+                if (msRepoCache.TryGetValue(key, out cached)) return cached;
+            }
+
+            bool ok = false;
             try
+            {
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(MsBase + "/api/v1/models/" + key);
+                req.Method = "GET";
+                req.UserAgent = "Mozilla/5.0 LocModelDownloader";
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                req.AllowAutoRedirect = true;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string body = sr.ReadToEnd();
+                    ok = body.IndexOf("\"Code\":200", StringComparison.Ordinal) >= 0
+                      || body.IndexOf("\"code\":200", StringComparison.Ordinal) >= 0;
+                }
+            }
+            catch { ok = false; }
+
+            lock (msRepoCache) { msRepoCache[key] = ok; }
+            return ok;
+        }
+
+        public static int HeadUrl(string url)
+        {            try
             {
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "HEAD";
@@ -2900,10 +2942,13 @@ namespace LocModelDownloader
         CheckedListBox list;
         Label lblInfo;
         Button btnAll, btnNone, btnGo, btnClose;
+        ComboBox cboSrc;
         List<Core.Aria2Partial> parts = new List<Core.Aria2Partial>();
         string modelsDir, mirror;
         // 点「继续选中」后不在这里下载：把选中的断点交回主窗口，由主窗口统一显示进度
         public List<Core.Aria2Partial> Selected;
+        // 0=自动（魔塔优先） 1=只用魔塔 2=只用 HF 镜像
+        public int SourceMode;
 
         public ResumeForm(string modelsDir, string mirror)
         {
@@ -2919,7 +2964,7 @@ namespace LocModelDownloader
 
             Label l1 = new Label();
             l1.SetBounds(16, 10, 760, 42);
-            l1.Text = "下面是模型目录里找到的 .aria2 断点。勾选后点「继续选中」，按位图从断点补洞，不会从头下载。\r\n来源默认 HuggingFace，仓库按目录名 owner__仓库 还原。";
+            l1.Text = "下面是模型目录里找到的 .aria2 断点。勾选后点「继续选中」，按位图从断点补洞，不会从头下载。\r\n来源默认先试魔塔（国内 CDN 通常快得多），魔塔没有这个仓库再走 HF 镜像；仓库按目录名 owner__仓库 还原。";
 
             list = new CheckedListBox();
             list.SetBounds(16, 56, 760, 340);
@@ -2927,8 +2972,19 @@ namespace LocModelDownloader
             list.HorizontalScrollbar = true;
 
             lblInfo = new Label();
-            lblInfo.SetBounds(16, 402, 760, 20);
+            lblInfo.SetBounds(16, 402, 420, 20);
             lblInfo.Text = "就绪";
+
+            Label lblSrc = new Label();
+            lblSrc.SetBounds(444, 402, 54, 20);
+            lblSrc.Text = "来源";
+            cboSrc = new ComboBox();
+            cboSrc.SetBounds(500, 398, 276, 26);
+            cboSrc.DropDownStyle = ComboBoxStyle.DropDownList;
+            cboSrc.Items.Add("自动：仓库在魔塔就用魔塔（更快）");
+            cboSrc.Items.Add("只用魔塔 ModelScope");
+            cboSrc.Items.Add("只用 HuggingFace 镜像");
+            cboSrc.SelectedIndex = 0;
 
             btnAll = new Button(); btnAll.Text = "全选"; btnAll.SetBounds(16, 432, 70, 28);
             btnAll.Click += delegate { for (int i = 0; i < list.Items.Count; i++) list.SetItemChecked(i, true); };
@@ -2939,7 +2995,7 @@ namespace LocModelDownloader
             btnClose = new Button(); btnClose.Text = "关闭"; btnClose.SetBounds(716, 432, 60, 28);
             btnClose.Click += delegate { Close(); };
 
-            Controls.AddRange(new Control[] { l1, list, lblInfo, btnAll, btnNone, btnGo, btnClose });
+            Controls.AddRange(new Control[] { l1, list, lblInfo, lblSrc, cboSrc, btnAll, btnNone, btnGo, btnClose });
             RefreshList();
         }
 
@@ -2978,6 +3034,7 @@ namespace LocModelDownloader
 
             // 关掉本窗，交回主窗口：进度显示在主界面的状态行和日志框里
             Selected = sel;
+            SourceMode = cboSrc.SelectedIndex < 0 ? 0 : cboSrc.SelectedIndex;
             DialogResult = DialogResult.OK;
             Close();
         }
@@ -4183,7 +4240,8 @@ namespace LocModelDownloader
                     if (rf.ShowDialog(this) == DialogResult.OK && rf.Selected != null && rf.Selected.Count > 0)
                     {
                         List<Core.Aria2Partial> picked = rf.Selected;
-                        BeginInvoke(new Action(delegate { ResumeSelected(picked); }));
+                        int mode = rf.SourceMode;
+                        BeginInvoke(new Action(delegate { ResumeSelected(picked, mode); }));
                     }
                 }
             };
@@ -4838,7 +4896,8 @@ namespace LocModelDownloader
         }
 
         // 「继续未完成」选中后回到主界面跑：进度显示在状态行和下面的日志框
-        async void ResumeSelected(List<Core.Aria2Partial> items)
+        // sourceMode: 0=自动（魔塔优先） 1=只用魔塔 2=只用 HF 镜像
+        async void ResumeSelected(List<Core.Aria2Partial> items, int sourceMode)
         {
             if (busy || items == null || items.Count == 0) return;
             if (!EnsureAria2()) return;
@@ -4856,25 +4915,54 @@ namespace LocModelDownloader
             foreach (Core.Aria2Partial p in items)
             {
                 if (cancelFlag) break;
+
+                // 选来源：魔塔是国内 CDN，通常比 hf-mirror 快一到两个数量级
+                Source src = Source.HF;
+                if (sourceMode == 1) src = Source.MS;
+                else if (sourceMode == 0)
+                {
+                    lblStatus.Text = "正在确认魔塔是否有这个仓库：" + p.Repo;
+                    bool onMs = await Task.Run(() => Core.RepoOnModelScope(p.Repo));
+                    src = onMs ? Source.MS : Source.HF;
+                    LogUi("=== 来源：" + (onMs ? "魔塔 ModelScope" : "HuggingFace 镜像（魔塔没有该仓库）") + "　" + p.Repo);
+                }
+                else LogUi("=== 来源：HuggingFace 镜像（手动指定）");
+
                 lblStatus.Text = "续传：" + p.SaveAs + "　" + Core.Fmt(p.Done) + " / " + Core.Fmt(p.Total);
                 LogUi("=== 续传：" + p.RelPath + "　已下 " + Core.Fmt(p.Done) + " / " + Core.Fmt(p.Total) +
                       "（" + (p.Total > 0 ? (100.0 * p.Done / p.Total).ToString("0.0") : "0") + "%）");
+                int rc;
+                string err = null;
                 try
                 {
-                    string err = null;
-                    int rc = await Task.Run(() =>
+                    Source use = src;
+                    rc = await Task.Run(() =>
                     {
                         string inner;
-                        int r = Core.RunAriaTo(Source.HF, EffectiveHfMirror, p.Repo, p.SubPath, p.SaveAs, p.Dir,
+                        int r = Core.RunAriaTo(use, EffectiveHfMirror, p.Repo, p.SubPath, p.SaveAs, p.Dir,
                             LogUi, delegate { return cancelFlag; }, out inner, null, p.Total, null, null);
                         err = inner;
                         return r;
                     });
-                    if (rc == 0) { ok++; LogUi("=== 完成：" + p.SaveAs); }
-                    else if (rc == -2) { LogUi("=== 已取消：" + p.SaveAs); break; }
-                    else { fail++; LogUi("=== 失败：" + p.SaveAs + "　" + (err ?? "")); }
+                    // 魔塔失败（例如仓库其实没有该文件）就退回 HF 镜像再试一次
+                    if (rc != 0 && rc != -2 && use == Source.MS && sourceMode == 0)
+                    {
+                        LogUi("=== 魔塔失败，改用 HuggingFace 镜像重试：" + p.SaveAs);
+                        rc = await Task.Run(() =>
+                        {
+                            string inner;
+                            int r = Core.RunAriaTo(Source.HF, EffectiveHfMirror, p.Repo, p.SubPath, p.SaveAs, p.Dir,
+                                LogUi, delegate { return cancelFlag; }, out inner, null, p.Total, null, null);
+                            err = inner;
+                            return r;
+                        });
+                    }
                 }
-                catch (Exception ex) { fail++; LogUi("=== 异常：" + ex.Message); }
+                catch (Exception ex) { rc = 1; err = ex.Message; }
+
+                if (rc == 0) { ok++; LogUi("=== 完成：" + p.SaveAs); }
+                else if (rc == -2) { LogUi("=== 已取消：" + p.SaveAs); break; }
+                else { fail++; LogUi("=== 失败：" + p.SaveAs + "　" + (err ?? "")); }
             }
 
             SetBusyUi(false);
