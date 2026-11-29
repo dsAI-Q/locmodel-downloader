@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.19.0")]
-[assembly: AssemblyFileVersion("1.1.19.0")]
+[assembly: AssemblyVersion("1.1.20.0")]
+[assembly: AssemblyFileVersion("1.1.20.0")]
 
 namespace LocModelDownloader
 {
@@ -101,6 +101,10 @@ namespace LocModelDownloader
         public const string DefaultMirror = "https://hf-mirror.net";
         public const string MsBase = "https://modelscope.cn";
         public const string DefaultModelsDir = @"D:\LocModel\models";
+
+        // 正在跑的 aria2 子进程：退出程序时一定要杀掉，否则它会变成孤儿继续写文件
+        // （两个 aria2 同时写同一个文件会把模型写坏）
+        public static volatile Process ActiveAria;
 
         static int connections = 16;
         public static int Connections { get { return connections; } }
@@ -1378,6 +1382,23 @@ namespace LocModelDownloader
                 Environment.SetEnvironmentVariable("LOCMODEL_DL_HOME", oldHome);
             }
 
+            // 18) 「继续未完成」选中后交回主窗口：断点窗只挑不下载，进度由主界面显示
+            try
+            {
+                System.Reflection.FieldInfo sel = typeof(ResumeForm).GetField("Selected");
+                check(sel != null && sel.IsPublic && sel.FieldType == typeof(List<Aria2Partial>),
+                    "继续未完成：断点窗把选中项交回主窗口");
+                System.Reflection.MethodInfo resume = typeof(MainForm).GetMethod("ResumeSelected",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                check(resume != null && resume.ReturnType == typeof(void) && !resume.IsStatic,
+                    "继续未完成：主窗口有续传入口（进度显示在主界面）");
+                System.Reflection.MethodInfo go = typeof(ResumeForm).GetMethod("Go",
+                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                check(go != null && go.ReturnType == typeof(void),
+                    "继续未完成：点继续后会关闭弹窗（Go 不是异步下载循环）");
+            }
+            catch (Exception e) { fail++; if (log != null) log("FAIL  续传界面结构检查异常: " + e.Message); }
+
             if (log != null) log("---- 自检结束：失败 " + fail + " 项 ----");
             return fail;
         }
@@ -2145,6 +2166,7 @@ namespace LocModelDownloader
                 p.OutputDataReceived += delegate (object s, DataReceivedEventArgs e) { if (e.Data != null) sink(e.Data); };
                 p.ErrorDataReceived += delegate (object s, DataReceivedEventArgs e) { if (e.Data != null) sink(e.Data); };
                 p.Start();
+                ActiveAria = p;
                 p.BeginOutputReadLine();
                 p.BeginErrorReadLine();
                 while (!p.HasExited)
@@ -2153,12 +2175,14 @@ namespace LocModelDownloader
                     {
                         try { p.Kill(); } catch { }
                         try { p.WaitForExit(3000); } catch { }   // 等 aria2 把 .aria2 断点写完
+                        ActiveAria = null;
                         error = "已取消";
                         return -2;
                     }
                     System.Threading.Thread.Sleep(300);
                 }
                 p.WaitForExit();
+                ActiveAria = null;
                 if (p.ExitCode != 0)
                 {
                     string t = tail.ToString();
@@ -2878,7 +2902,8 @@ namespace LocModelDownloader
         Button btnAll, btnNone, btnGo, btnClose;
         List<Core.Aria2Partial> parts = new List<Core.Aria2Partial>();
         string modelsDir, mirror;
-        bool busy;
+        // 点「继续选中」后不在这里下载：把选中的断点交回主窗口，由主窗口统一显示进度
+        public List<Core.Aria2Partial> Selected;
 
         public ResumeForm(string modelsDir, string mirror)
         {
@@ -2912,7 +2937,7 @@ namespace LocModelDownloader
             btnGo = new Button(); btnGo.Text = "继续选中"; btnGo.SetBounds(620, 432, 90, 28);
             btnGo.Click += delegate { Go(); };
             btnClose = new Button(); btnClose.Text = "关闭"; btnClose.SetBounds(716, 432, 60, 28);
-            btnClose.Click += delegate { if (busy) { MessageBox.Show(this, "正在续传，等结束再关。", "提示"); return; } Close(); };
+            btnClose.Click += delegate { Close(); };
 
             Controls.AddRange(new Control[] { l1, list, lblInfo, btnAll, btnNone, btnGo, btnClose });
             RefreshList();
@@ -2933,9 +2958,8 @@ namespace LocModelDownloader
                 : "共 " + parts.Count + " 个未完成下载，已全部勾选";
         }
 
-        async void Go()
+        void Go()
         {
-            if (busy) return;
             List<Core.Aria2Partial> sel = new List<Core.Aria2Partial>();
             for (int i = 0; i < parts.Count && i < list.Items.Count; i++)
                 if (list.GetItemChecked(i)) sel.Add(parts[i]);
@@ -2952,41 +2976,10 @@ namespace LocModelDownloader
             if (noRepo > 0)
                 MessageBox.Show(this, noRepo + " 个来源未知的项已跳过。", "提示");
 
-            busy = true;
-            btnGo.Enabled = false; btnAll.Enabled = false; btnNone.Enabled = false; btnClose.Enabled = false;
-            int ok = 0, fail = 0;
-            foreach (Core.Aria2Partial p in sel)
-            {
-                lblInfo.Text = "续传：" + p.RelPath;
-                string err = null;
-                int rc = await Task.Run(() =>
-                {
-                    string inner;
-                    int r = Core.RunAriaTo(Source.HF, mirror, p.Repo, p.SubPath, p.SaveAs, p.Dir,
-                        delegate(string s)
-                        {
-                            Match m = Regex.Match(s ?? "", @"(\d+\.?\d*[KMG]iB)/(\d+\.?\d*[KMG]iB)\((\d+)%\)");
-                            if (!m.Success) return;
-                            try
-                            {
-                                BeginInvoke(new Action(delegate
-                                {
-                                    if (!IsDisposed) lblInfo.Text = "续传：" + p.SaveAs + "  " + m.Groups[1].Value +
-                                        " / " + m.Groups[2].Value + "（" + m.Groups[3].Value + "%）";
-                                }));
-                            }
-                            catch { }
-                        }, null, out inner, null, p.Total, null, null);
-                    err = inner;
-                    return r;
-                });
-                if (rc == 0) ok++;
-                else { fail++; if (!IsDisposed) lblInfo.Text = "失败：" + p.SaveAs + "  " + (err ?? ""); }
-            }
-            busy = false;
-            btnGo.Enabled = true; btnAll.Enabled = true; btnNone.Enabled = true; btnClose.Enabled = true;
-            MessageBox.Show(this, "续传结束：成功 " + ok + "，失败 " + fail, "完成");
-            RefreshList();
+            // 关掉本窗，交回主窗口：进度显示在主界面的状态行和日志框里
+            Selected = sel;
+            DialogResult = DialogResult.OK;
+            Close();
         }
     }
 
@@ -4185,7 +4178,14 @@ namespace LocModelDownloader
             btnResume = new Button(); btnResume.Text = "继续未完成"; btnResume.SetBounds(600, 390, 158, 26);
             btnResume.Click += delegate
             {
-                using (ResumeForm rf = new ResumeForm(modelsDir, EffectiveHfMirror)) rf.ShowDialog(this);
+                using (ResumeForm rf = new ResumeForm(modelsDir, EffectiveHfMirror))
+                {
+                    if (rf.ShowDialog(this) == DialogResult.OK && rf.Selected != null && rf.Selected.Count > 0)
+                    {
+                        List<Core.Aria2Partial> picked = rf.Selected;
+                        BeginInvoke(new Action(delegate { ResumeSelected(picked); }));
+                    }
+                }
             };
 
             lblTarget = new Label(); lblTarget.SetBounds(334, 394, 258, 20);
@@ -4309,6 +4309,18 @@ namespace LocModelDownloader
                     Application.DoEvents();
                     System.Threading.Thread.Sleep(100);
                 }
+                // 兜底：下载线程没来得及收尾，也把 aria2 杀掉，绝不留孤儿进程
+                try
+                {
+                    Process a = Core.ActiveAria;
+                    if (a != null)
+                    {
+                        if (!a.HasExited) a.Kill();
+                        a.WaitForExit(3000);
+                    }
+                }
+                catch { }
+                Core.ActiveAria = null;
             }
             base.OnFormClosing(e);
         }
@@ -4823,6 +4835,55 @@ namespace LocModelDownloader
                 MessageBox.Show(this, "获取文件列表失败：\r\n" + ex.Message, "错误");
             }
             finally { btnList.Enabled = true; }
+        }
+
+        // 「继续未完成」选中后回到主界面跑：进度显示在状态行和下面的日志框
+        async void ResumeSelected(List<Core.Aria2Partial> items)
+        {
+            if (busy || items == null || items.Count == 0) return;
+            if (!EnsureAria2()) return;
+
+            cancelFlag = false;
+            SetBusyUi(true);
+            txtLog.Clear();
+            LogUi("=== 继续未完成的下载：" + items.Count + " 项");
+            long left = 0;
+            foreach (Core.Aria2Partial p in items) left += Math.Max(0, p.Total - p.Done);
+            LogUi("=== 预计还要下载 " + Core.Fmt(left));
+            lblStatus.Text = "续传准备中…";
+
+            int ok = 0, fail = 0;
+            foreach (Core.Aria2Partial p in items)
+            {
+                if (cancelFlag) break;
+                lblStatus.Text = "续传：" + p.SaveAs + "　" + Core.Fmt(p.Done) + " / " + Core.Fmt(p.Total);
+                LogUi("=== 续传：" + p.RelPath + "　已下 " + Core.Fmt(p.Done) + " / " + Core.Fmt(p.Total) +
+                      "（" + (p.Total > 0 ? (100.0 * p.Done / p.Total).ToString("0.0") : "0") + "%）");
+                try
+                {
+                    string err = null;
+                    int rc = await Task.Run(() =>
+                    {
+                        string inner;
+                        int r = Core.RunAriaTo(Source.HF, EffectiveHfMirror, p.Repo, p.SubPath, p.SaveAs, p.Dir,
+                            LogUi, delegate { return cancelFlag; }, out inner, null, p.Total, null, null);
+                        err = inner;
+                        return r;
+                    });
+                    if (rc == 0) { ok++; LogUi("=== 完成：" + p.SaveAs); }
+                    else if (rc == -2) { LogUi("=== 已取消：" + p.SaveAs); break; }
+                    else { fail++; LogUi("=== 失败：" + p.SaveAs + "　" + (err ?? "")); }
+                }
+                catch (Exception ex) { fail++; LogUi("=== 异常：" + ex.Message); }
+            }
+
+            SetBusyUi(false);
+            if (IsDisposed) return;
+            lblStatus.Text = "续传结束：成功 " + ok + "，失败 " + fail + (cancelFlag ? "，已取消" : "");
+            if (chkShutdown.Checked && ok > 0 && fail == 0 && !cancelFlag)
+                Core.ArmShutdown(this, 60);
+            else if (ok > 0)
+                MessageBox.Show(this, "续传完成 " + ok + " 个文件。\r\n请重启 LocModel，模型会自动出现在列表里。", "完成");
         }
 
         async void StartDownload()
