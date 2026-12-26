@@ -4,7 +4,7 @@
 
 LocModel 官网：<https://locmodel.com/>
 
-当前版本 **1.1.21** · [下载最新版](../../releases/latest) · [更新记录](#更新记录)
+当前版本 **1.1.22** · [下载最新版](../../releases/latest) · [更新记录](#更新记录)
 
 ![主界面](screenshots/main-1.1.2.png)
 

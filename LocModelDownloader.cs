@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.21.0")]
-[assembly: AssemblyFileVersion("1.1.21.0")]
+[assembly: AssemblyVersion("1.1.22.0")]
+[assembly: AssemblyFileVersion("1.1.22.0")]
 
 namespace LocModelDownloader
 {
@@ -1993,6 +1993,34 @@ namespace LocModelDownloader
                     return hr == null ? 0 : (int)hr.StatusCode;
             }
             catch { return 0; }
+        }
+
+        // LocModel 把文件平铺保存在 models\<owner>__<repo>\<文件名>，丢掉了仓库内的子目录。
+        // 接管/续传时按文件名回查仓库文件列表，把真实子路径补回来（例如 unsloth/UD-IQ3_XXS/xxx.gguf）。
+        // 查到唯一匹配就返回完整路径；查不到或出错就原样返回，不改变旧行为。
+        public static string ResolveRepoSubPath(Source src, string mirror, string repo, string subPath, string fileName)
+        {
+            string target = string.IsNullOrEmpty(subPath) ? fileName : subPath;
+            try
+            {
+                if (string.IsNullOrEmpty(target)) return target;
+                if (target.IndexOf('/') >= 0) return target;   // 已经有子路径，不用查
+                List<FileEntry> all = FetchFiles(src, mirror, repo, null);
+                FileEntry hit = null;
+                foreach (FileEntry fe in all)
+                {
+                    if (fe == null || string.IsNullOrEmpty(fe.Name)) continue;
+                    string n = fe.Name.Replace('\\', '/');
+                    if (string.Equals(n, target, StringComparison.OrdinalIgnoreCase)) return n;   // 就在仓库根目录
+                    string baseName = n.Substring(n.LastIndexOf('/') + 1);
+                    if (!string.Equals(baseName, target, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (hit == null) hit = fe;
+                    else if (fe.Size > 0 && hit.Size > 0 && Math.Abs(fe.Size - hit.Size) > 1024 * 1024) continue;   // 同名但大小明显不同，跳过
+                }
+                if (hit != null) return hit.Name.Replace('\\', '/');
+            }
+            catch { }
+            return target;
         }
 
         // 魔塔（国内 CDN）通常比 hf-mirror 快一到两个数量级：续传前先问一下仓库在不在魔塔
@@ -4633,7 +4661,10 @@ namespace LocModelDownloader
                     int rc = await Task.Run(() =>
                     {
                         string inner;
-                        int r = Core.RunAriaTo(Source.HF, tm, p.Repo, p.SubPath, p.FileName, p.Dir,
+                        string sub = Core.ResolveRepoSubPath(Source.HF, tm, p.Repo, p.SubPath, p.FileName);
+                        if (!string.Equals(sub, p.SubPath, StringComparison.OrdinalIgnoreCase))
+                            LogUi("=== 补齐仓库内路径：" + p.FileName + " -> " + sub);
+                        int r = Core.RunAriaTo(Source.HF, tm, p.Repo, sub, p.FileName, p.Dir,
                             LogUi, delegate { return cancelFlag; }, out inner);
                         err = inner;
                         return r;
@@ -4939,7 +4970,10 @@ namespace LocModelDownloader
                     rc = await Task.Run(() =>
                     {
                         string inner;
-                        int r = Core.RunAriaTo(use, EffectiveHfMirror, p.Repo, p.SubPath, p.SaveAs, p.Dir,
+                        string sub = Core.ResolveRepoSubPath(Source.HF, EffectiveHfMirror, p.Repo, p.SubPath, p.SaveAs);
+                        if (!string.Equals(sub, p.SubPath, StringComparison.OrdinalIgnoreCase))
+                            LogUi("=== 补齐仓库内路径：" + p.SaveAs + " -> " + sub);
+                        int r = Core.RunAriaTo(use, EffectiveHfMirror, p.Repo, sub, p.SaveAs, p.Dir,
                             LogUi, delegate { return cancelFlag; }, out inner, null, p.Total, null, null);
                         err = inner;
                         return r;
@@ -4951,7 +4985,8 @@ namespace LocModelDownloader
                         rc = await Task.Run(() =>
                         {
                             string inner;
-                            int r = Core.RunAriaTo(Source.HF, EffectiveHfMirror, p.Repo, p.SubPath, p.SaveAs, p.Dir,
+                            string sub = Core.ResolveRepoSubPath(Source.HF, EffectiveHfMirror, p.Repo, p.SubPath, p.SaveAs);
+                            int r = Core.RunAriaTo(Source.HF, EffectiveHfMirror, p.Repo, sub, p.SaveAs, p.Dir,
                                 LogUi, delegate { return cancelFlag; }, out inner, null, p.Total, null, null);
                             err = inner;
                             return r;
@@ -5194,6 +5229,18 @@ namespace LocModelDownloader
                 if (ws.Count == 0) Console.WriteLine("OK: 没有发现问题");
                 foreach (string w in ws) Console.WriteLine("WARN: " + w);
                 return ws.Count == 0 ? 0 : 1;
+            }
+            if (args.Length > 0 && args[0] == "--resolve")
+            {
+                if (args.Length < 3) { Console.WriteLine("usage: --resolve <repo> <file>"); return 2; }
+                Source s; string repo;
+                SplitSrc(args[1], out s, out repo);
+                string sub = Core.ResolveRepoSubPath(s, Core.DefaultMirror, repo, args[2], args[2]);
+                Console.WriteLine("input=" + args[2]);
+                Console.WriteLine("subPath=" + sub);
+                Console.WriteLine("url=" + Core.UrlFor(s, Core.DefaultMirror, repo, sub));
+                Console.WriteLine("HEAD=" + Core.HeadStatus(s, Core.DefaultMirror, repo, sub));
+                return 0;
             }
             if (args.Length > 0 && args[0] == "--to")
             {
