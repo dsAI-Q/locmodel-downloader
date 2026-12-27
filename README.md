@@ -4,7 +4,7 @@
 
 LocModel 官网：<https://locmodel.com/>
 
-当前版本 **1.1.24** · [下载最新版](../../releases/latest) · [更新记录](#更新记录)
+当前版本 **1.1.25** · [下载最新版](../../releases/latest) · [更新记录](#更新记录)
 
 ![主界面](screenshots/main-1.1.2.png)
 
@@ -87,6 +87,10 @@ screenshots/            界面截图
 - 下载时令牌会出现在 aria2 的命令行参数里，同机其他进程理论上可见（单用户机器风险低）
 
 ## 更新记录
+
+**1.1.25**
+- 界面显示版本号：窗口标题和右上角都有 `v1.1.25`；新增命令行 `--version`
+- 发布文件带版本号：`LocModel模型下载器_v1.1.25.exe`、`LocModel下载器_便携版_v1.1.25.zip`（GitHub release 资产：`LocModelDownloader_v1.1.25.exe`、`LocModelDownloader-portable_v1.1.25.zip`）
 
 **1.1.24**
 - 新增「搜索模型」：输入模型名称（如 Qwen4-35B、DeepSeek、Z-Image），同时搜 HF 镜像（`/api/models?search=...&filter=gguf&sort=downloads`）和魔塔（`/openapi/v1/models?search=...&filter.library=gguf&sort=downloads`），候选列表显示来源、仓库、下载量、赞、更新时间；双击或点「选用」填入仓库框，自动切换来源并拉文件列表

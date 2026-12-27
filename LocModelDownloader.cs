@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.24.0")]
-[assembly: AssemblyFileVersion("1.1.24.0")]
+[assembly: AssemblyVersion("1.1.25.0")]
+[assembly: AssemblyFileVersion("1.1.25.0")]
 
 namespace LocModelDownloader
 {
@@ -99,6 +99,21 @@ namespace LocModelDownloader
     static class Core
     {
         public const string DefaultMirror = "https://hf-mirror.net";
+
+        // 程序版本（界面、--version、文件名都跟这个走）
+        public static string VersionText
+        {
+            get
+            {
+                try
+                {
+                    Version v = Assembly.GetExecutingAssembly().GetName().Version;
+                    if (v == null) return "?";
+                    return v.Major + "." + v.Minor + "." + Math.Max(0, v.Build);
+                }
+                catch { return "?"; }
+            }
+        }
         public const string MsBase = "https://modelscope.cn";
         public const string DefaultModelsDir = @"D:\LocModel\models";
 
@@ -4437,7 +4452,7 @@ namespace LocModelDownloader
 
         public MainForm()
         {
-            Text = "大圣Ai-LocModel模型下载器（支持HuggingFace、魔塔、C站）";
+            Text = "大圣Ai-LocModel模型下载器 v" + Core.VersionText + "（支持HuggingFace、魔塔、C站）";
             Width = 780; Height = 640;
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft YaHei UI", 9f);
@@ -4667,9 +4682,15 @@ namespace LocModelDownloader
                 "注：三站都只认仓库/版本，不认「文件名」；粘文件页链接会自动勾中那个文件。" + Environment.NewLine +
                 "图片/视频模型请用「图片/视频配方下载」；多任务用「批量队列」；校验已下载的文件用「校验文件」。";
 
+            Label lblVersion = new Label();
+            lblVersion.Text = "v" + Core.VersionText;
+            lblVersion.SetBounds(648, 10, 110, 18);
+            lblVersion.TextAlign = ContentAlignment.TopRight;
+            lblVersion.ForeColor = Color.FromArgb(120, 120, 130);
+
             Controls.AddRange(new Control[] {
                 l1, txtRepo, l2, cboSource, txtMirror, btnList, lSearch, txtSearch, btnSearch, btnToken, btnRepoView, btnDir, btnQueue, btnVerify, l3, clb, pnlBrand,
-                btnAll, btnNone, chkAuto, chkShutdown, btnStart, btnCancel, btnTakeover, btnAce, btnResume, btnRecipe, lblTarget, lblStatus, txtLog
+                btnAll, btnNone, chkAuto, chkShutdown, btnStart, btnCancel, btnTakeover, btnAce, btnResume, btnRecipe, lblTarget, lblStatus, txtLog, lblVersion
             });
 
             clb.Visible = false;
@@ -5697,6 +5718,11 @@ namespace LocModelDownloader
             Secrets.Load();
             Core.LoadConfig();
 
+            if (args.Length > 0 && args[0] == "--version")
+            {
+                Console.WriteLine("LocModelDownloader v" + Core.VersionText);
+                return 0;
+            }
             if (args.Length > 0 && args[0] == "--list")
             {
                 if (args.Length < 2) { Console.WriteLine("usage: --list <repo>"); return 2; }
