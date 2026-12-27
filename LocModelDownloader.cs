@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.22.0")]
-[assembly: AssemblyFileVersion("1.1.22.0")]
+[assembly: AssemblyVersion("1.1.23.0")]
+[assembly: AssemblyFileVersion("1.1.23.0")]
 
 namespace LocModelDownloader
 {
@@ -215,6 +215,9 @@ namespace LocModelDownloader
             public string RelPath;       // 相对模型目录的路径，方便显示
             public long Downloaded;      // .part 当前大小
             public long Expected;        // .part.meta 里记录的总大小，0 表示未知
+            public string Revision;      // ACE Music：catalog 里固定的 revision
+            public string Sha256;        // ACE Music：文件名里的 sha256
+            public bool AceMusic;        // 来自 ACE Music 的 <文件名>.<sha256>.part
         }
 
         public class Recipe
@@ -1967,17 +1970,17 @@ namespace LocModelDownloader
             if (src == Source.MS)
                 u.Append("resolve/").Append(string.IsNullOrEmpty(revision) ? "master" : revision.Trim()).Append('/');
             else
-                u.Append("resolve/main/");
+                u.Append("resolve/").Append(string.IsNullOrEmpty(revision) ? "main" : revision.Trim()).Append('/');
             foreach (string p in subPath.Split('/')) u.Append(Uri.EscapeDataString(p)).Append('/');
             u.Length -= 1;
             return u.ToString();
         }
 
-        public static int HeadStatus(Source src, string mirror, string repo, string subPath)
+        public static int HeadStatus(Source src, string mirror, string repo, string subPath, string revision = null)
         {
             try
             {
-                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(UrlFor(src, mirror, repo, subPath));
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(UrlFor(src, mirror, repo, subPath, revision));
                 req.Method = "HEAD";
                 req.UserAgent = "Mozilla/5.0 LocModelDownloader";
                 req.Timeout = 20000;
@@ -2021,6 +2024,179 @@ namespace LocModelDownloader
             }
             catch { }
             return target;
+        }
+
+        // ---- ACE Music 的 .part 接管 ----
+        // ACE Music 的半成品是 <文件名>.<sha256>.part；来源写在 acemusic*.exe 内嵌的 catalog 里：
+        // "files": { "<文件名>": { "repository": "...", "revision": "...", "path": "...", "size": N, "sha256": "..." } }
+        public static readonly Regex AcePartName = new Regex(@"^(?<name>.+)\.(?<sha>[0-9a-fA-F]{64})\.part$", RegexOptions.Compiled);
+
+        public class AceCatalogEntry
+        {
+            public string Repository;
+            public string Revision;
+            public string Path;
+            public string Sha256;
+            public long Size;
+        }
+
+        public class AceScanResult
+        {
+            public string Dir;
+            public string Exe;
+            public int CatalogCount;
+            public List<Partial> Parts = new List<Partial>();
+        }
+
+        public static string FindAceExe(string aceModelsDir)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(aceModelsDir)) return null;
+                DirectoryInfo d = new DirectoryInfo(aceModelsDir.TrimEnd('\\', '/'));
+                for (int i = 0; i < 3 && d != null; i++, d = d.Parent)
+                {
+                    foreach (string n in new string[] { "acemusic-desktop.exe", "acemusic.exe" })
+                    {
+                        string p = System.IO.Path.Combine(d.FullName, n);
+                        if (File.Exists(p)) return p;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static Dictionary<string, AceCatalogEntry> LoadAceCatalog(string aceExe)
+        {
+            Dictionary<string, AceCatalogEntry> map = new Dictionary<string, AceCatalogEntry>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrEmpty(aceExe) || !File.Exists(aceExe)) return map;
+            try
+            {
+                string text = Encoding.UTF8.GetString(File.ReadAllBytes(aceExe));
+                Regex re = new Regex("\"(?<name>[^\"]{1,300})\"\\s*:\\s*\\{\\s*\"repository\"\\s*:\\s*\"(?<repo>[^\"]+)\"\\s*,\\s*\"revision\"\\s*:\\s*\"(?<rev>[^\"]+)\"\\s*,\\s*\"path\"\\s*:\\s*\"(?<rp>[^\"]+)\"\\s*,\\s*\"size\"\\s*:\\s*(?<size>\\d+)\\s*,\\s*\"sha256\"\\s*:\\s*\"(?<sha>[0-9a-fA-F]{64})\"\\s*\\}");
+                foreach (Match m in re.Matches(text))
+                {
+                    AceCatalogEntry e = new AceCatalogEntry();
+                    e.Repository = m.Groups["repo"].Value;
+                    e.Revision = m.Groups["rev"].Value;
+                    e.Path = m.Groups["rp"].Value;
+                    e.Size = long.Parse(m.Groups["size"].Value);
+                    e.Sha256 = m.Groups["sha"].Value.ToLowerInvariant();
+                    string name = m.Groups["name"].Value;
+                    if (!map.ContainsKey(name)) map[name] = e;
+                    string sk = "sha:" + e.Sha256;
+                    if (!map.ContainsKey(sk)) map[sk] = e;
+                }
+            }
+            catch { }
+            return map;
+        }
+
+        static void CollectAceParts(string dir, List<string> found)
+        {
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*.part")) found.Add(f);
+                foreach (string sub in Directory.GetDirectories(dir))
+                {
+                    string n = System.IO.Path.GetFileName(sub);
+                    if (string.Equals(n, ".venv", StringComparison.OrdinalIgnoreCase) || string.Equals(n, "node_modules", StringComparison.OrdinalIgnoreCase)) continue;
+                    CollectAceParts(sub, found);
+                }
+            }
+            catch { }
+        }
+
+        public static AceScanResult ScanAceMusicPartials(string modelsDir)
+        {
+            AceScanResult r = new AceScanResult();
+            r.Dir = modelsDir;
+            r.Exe = FindAceExe(modelsDir);
+            Dictionary<string, AceCatalogEntry> cat = LoadAceCatalog(r.Exe);
+            foreach (string k in cat.Keys) if (!k.StartsWith("sha:", StringComparison.Ordinal)) r.CatalogCount++;
+            try
+            {
+                if (!string.IsNullOrEmpty(modelsDir) && Directory.Exists(modelsDir))
+                {
+                    List<string> files = new List<string>();
+                    CollectAceParts(modelsDir, files);
+                    foreach (string p in files)
+                    {
+                        try
+                        {
+                            FileInfo fi = new FileInfo(p);
+                            Match m = AcePartName.Match(fi.Name);
+                            if (!m.Success) continue;
+                            string baseName = m.Groups["name"].Value;
+                            string sha = m.Groups["sha"].Value.ToLowerInvariant();
+                            Partial pt = new Partial();
+                            pt.Dir = fi.DirectoryName;
+                            pt.FileName = baseName;
+                            pt.SubPath = baseName;
+                            pt.Downloaded = fi.Length;
+                            pt.RelPath = p.Substring(modelsDir.Length).TrimStart('\\', '/');
+                            pt.Sha256 = sha;
+                            pt.AceMusic = true;
+                            AceCatalogEntry e = null;
+                            if (!cat.TryGetValue("sha:" + sha, out e)) cat.TryGetValue(baseName, out e);
+                            if (e != null)
+                            {
+                                pt.Repo = e.Repository;
+                                pt.Revision = e.Revision;
+                                pt.SubPath = e.Path;
+                                pt.Expected = e.Size;
+                                pt.SourceNote = "ACE Music";
+                            }
+                            else
+                            {
+                                pt.Repo = null;
+                                pt.SourceNote = "ACE Music（catalog 里没找到）";
+                            }
+                            r.Parts.Add(pt);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            r.Parts.Sort(delegate (Partial a, Partial b) { return string.Compare(a.RelPath, b.RelPath, StringComparison.OrdinalIgnoreCase); });
+            return r;
+        }
+
+        // 用 aria2 接管一个 ACE Music 半成品：删掉旧 .part（ACE 自己的 .part 能续传，这里从头下），下完核对 sha256
+        public static int DownloadAcePart(Partial p, string mirror, Action<string> log, Func<bool> cancelled, out string error)
+        {
+            error = null;
+            string oldPart = System.IO.Path.Combine(p.Dir, System.IO.Path.GetFileName(p.RelPath));
+            try
+            {
+                if (File.Exists(oldPart)) File.Delete(oldPart);
+                if (File.Exists(oldPart))
+                {
+                    error = "ACE Music 的 .part 删不掉（可能还开着 ACE Music），已跳过";
+                    return -3;
+                }
+            }
+            catch (Exception ex) { error = "删旧 .part 失败：" + ex.Message; return -3; }
+            string inner;
+            int r = RunAriaTo(Source.HF, mirror, p.Repo, p.SubPath, p.FileName, p.Dir, log, cancelled, out inner, null, p.Expected, p.Sha256, p.Revision);
+            if (r != 0) { error = inner; return r; }
+            if (!string.IsNullOrEmpty(p.Sha256))
+            {
+                try
+                {
+                    string f = System.IO.Path.Combine(p.Dir, p.FileName);
+                    string h = Sha256File(f, null);
+                    if (h != null && !string.Equals(h, p.Sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = "sha256 不一致";
+                        return -4;
+                    }
+                }
+                catch (Exception ex) { error = "校验失败：" + ex.Message; return -4; }
+            }
+            return 0;
         }
 
         // 魔塔（国内 CDN）通常比 hf-mirror 快一到两个数量级：续传前先问一下仓库在不在魔塔
@@ -4260,6 +4436,9 @@ namespace LocModelDownloader
             btnTakeover = new Button(); btnTakeover.Text = "接管正在下载的"; btnTakeover.SetBounds(16, 390, 152, 26);
             btnTakeover.Click += delegate { Takeover(); };
 
+            btnAce = new Button(); btnAce.Text = "接管 ACE Music 下载"; btnAce.SetBounds(176, 358, 170, 26);
+            btnAce.Click += delegate { TakeoverAce(); };
+
             btnResume = new Button(); btnResume.Text = "继续未完成"; btnResume.SetBounds(600, 390, 158, 26);
             btnResume.Click += delegate
             {
@@ -4294,7 +4473,7 @@ namespace LocModelDownloader
 
             Controls.AddRange(new Control[] {
                 l1, txtRepo, l2, cboSource, txtMirror, btnList, btnToken, btnRepoView, btnDir, btnQueue, btnVerify, l3, clb, pnlBrand,
-                btnAll, btnNone, chkAuto, chkShutdown, btnStart, btnCancel, btnTakeover, btnResume, btnRecipe, lblTarget, lblStatus, txtLog
+                btnAll, btnNone, chkAuto, chkShutdown, btnStart, btnCancel, btnTakeover, btnAce, btnResume, btnRecipe, lblTarget, lblStatus, txtLog
             });
 
             clb.Visible = false;
@@ -4413,6 +4592,7 @@ namespace LocModelDownloader
 
         Button btnRecipe;
         Button btnTakeover;
+        Button btnAce;
         Button btnDir;
         Button btnQueue;
         Button btnVerify;
@@ -4575,6 +4755,7 @@ namespace LocModelDownloader
             if (chkShutdown != null) chkShutdown.Enabled = !b;
             btnRecipe.Enabled = !b;
             btnTakeover.Enabled = !b;
+            if (btnAce != null) btnAce.Enabled = !b;
             if (btnResume != null) btnResume.Enabled = !b;
         }
 
@@ -4677,6 +4858,101 @@ namespace LocModelDownloader
             }
             SetBusyUi(false);
             if (!IsDisposed) MessageBox.Show(this, "接管结束：成功 " + ok + "，失败 " + fail, "完成");
+        }
+
+        // 接管 ACE Music 的半成品下载：<文件名>.<sha256>.part
+        async void TakeoverAce()
+        {
+            if (busy) return;
+            if (!EnsureAria2()) return;
+            string aceDir = "D:\\ACE Music\\models";
+            if (!Directory.Exists(aceDir))
+            {
+                using (FolderBrowserDialog dlg = new FolderBrowserDialog())
+                {
+                    dlg.Description = "选择 ACE Music 的 models 文件夹（里面有 .part 文件）";
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    aceDir = dlg.SelectedPath;
+                }
+            }
+            btnAce.Enabled = false;
+            Core.AceScanResult scan = null;
+            try { scan = await Task.Run(() => Core.ScanAceMusicPartials(aceDir)); }
+            catch (Exception ex) { MessageBox.Show(this, "扫描失败：" + ex.Message, "错误"); btnAce.Enabled = true; return; }
+            if (scan.Parts.Count == 0)
+            {
+                MessageBox.Show(this, "在 " + aceDir + " 里没发现 ACE Music 的 .part。\r\n\r\n" +
+                    (string.IsNullOrEmpty(scan.Exe)
+                        ? "没找到 ACE Music 程序（acemusic.exe / acemusic-desktop.exe），无法解析来源。"
+                        : "已读取 catalog：" + scan.CatalogCount + " 条。"), "提示");
+                btnAce.Enabled = true;
+                return;
+            }
+            bool aceRunning = false;
+            try
+            {
+                aceRunning = Process.GetProcessesByName("acemusic").Length > 0
+                          || Process.GetProcessesByName("acemusic-desktop").Length > 0;
+            }
+            catch { }
+            if (aceRunning)
+            {
+                MessageBox.Show(this, "请先退出 ACE Music（托盘图标 → 退出）后再点「接管 ACE Music 下载」。\r\n\r\nACE Music 运行时会占用 .part 文件，两边同时写会损坏模型。", "接管 ACE Music 下载");
+                btnAce.Enabled = true;
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine("检测到 " + scan.Parts.Count + " 个 ACE Music 未完成的下载：");
+            sb.AppendLine();
+            foreach (Core.Partial p in scan.Parts)
+            {
+                string size = Core.Fmt(p.Downloaded);
+                if (p.Expected > 0) size += " / " + Core.Fmt(p.Expected);
+                sb.AppendLine("  - " + p.RelPath);
+                sb.AppendLine("      已下 " + size + "    [" + p.SourceNote + "]");
+            }
+            sb.AppendLine();
+            sb.AppendLine("确定后我会删掉这些 .part，再用 aria2 重新接管下载。");
+            sb.AppendLine("注意：ACE Music 自己的 .part 本来能断点续传，删掉后就要从头下；非 0 字节的进度会丢。继续吗？");
+            if (MessageBox.Show(this, sb.ToString(), "接管 ACE Music 下载", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK)
+            {
+                btnAce.Enabled = true;
+                return;
+            }
+            List<Core.Partial> todo = scan.Parts.FindAll(delegate (Core.Partial p) { return !string.IsNullOrEmpty(p.Repo); });
+            if (todo.Count == 0)
+            {
+                MessageBox.Show(this, "这些文件在 ACE Music 的 catalog 里都查不到来源，没法接管。", "提示");
+                btnAce.Enabled = true;
+                return;
+            }
+            cancelFlag = false;
+            SetBusyUi(true);
+            txtLog.Clear();
+            int ok = 0, fail = 0;
+            foreach (Core.Partial p in todo)
+            {
+                if (cancelFlag) break;
+                LogUi("=== 接管 ACE Music：" + p.RelPath + "   <- " + p.Repo);
+                string tm = EffectiveHfMirror;
+                try
+                {
+                    string err = null;
+                    int rc = await Task.Run(() =>
+                    {
+                        string inner;
+                        int r = Core.DownloadAcePart(p, tm, LogUi, delegate { return cancelFlag; }, out inner);
+                        err = inner;
+                        return r;
+                    });
+                    if (rc == 0) { ok++; LogUi("=== 完成（sha256 已校验）：" + p.FileName); }
+                    else if (rc == -2) { LogUi("=== 已取消"); break; }
+                    else { fail++; LogUi("=== 失败：" + p.FileName + "  " + (err ?? "")); }
+                }
+                catch (Exception ex) { fail++; LogUi("=== 异常：" + ex.Message); }
+            }
+            SetBusyUi(false);
+            if (!IsDisposed) MessageBox.Show(this, "ACE Music 接管结束：成功 " + ok + "，失败 " + fail, "完成");
         }
 
         void OpenRecipe(string selectId)
@@ -5241,6 +5517,49 @@ namespace LocModelDownloader
                 Console.WriteLine("url=" + Core.UrlFor(s, Core.DefaultMirror, repo, sub));
                 Console.WriteLine("HEAD=" + Core.HeadStatus(s, Core.DefaultMirror, repo, sub));
                 return 0;
+            }
+            if (args.Length > 0 && args[0] == "--ace-scan")
+            {
+                if (args.Length < 2) { Console.WriteLine("usage: --ace-scan <ACE Music 的 models 目录>"); return 2; }
+                Core.AceScanResult scan = Core.ScanAceMusicPartials(args[1]);
+                Console.WriteLine("dir=" + scan.Dir);
+                Console.WriteLine("ace_exe=" + (scan.Exe ?? "(not found)"));
+                Console.WriteLine("catalog=" + scan.CatalogCount);
+                foreach (Core.Partial p in scan.Parts)
+                {
+                    Console.WriteLine("part: " + p.RelPath + "  size=" + p.Downloaded + (p.Expected > 0 ? "/" + p.Expected : ""));
+                    Console.WriteLine("  file=" + p.FileName);
+                    Console.WriteLine("  sha256=" + p.Sha256);
+                    Console.WriteLine("  repo=" + (p.Repo ?? "(unknown)"));
+                    Console.WriteLine("  revision=" + (p.Revision ?? ""));
+                    Console.WriteLine("  path=" + p.SubPath);
+                    if (!string.IsNullOrEmpty(p.Repo))
+                    {
+                        string url = Core.UrlFor(Source.HF, Core.DefaultMirror, p.Repo, p.SubPath, p.Revision);
+                        Console.WriteLine("  url=" + url);
+                        Console.WriteLine("  HEAD=" + Core.HeadStatus(Source.HF, Core.DefaultMirror, p.Repo, p.SubPath, p.Revision));
+                    }
+                }
+                return 0;
+            }
+            if (args.Length > 0 && args[0] == "--ace-download")
+            {
+                if (args.Length < 2) { Console.WriteLine("usage: --ace-download <ACE Music models 目录> [文件名包含...]"); return 2; }
+                Core.AceScanResult scan = Core.ScanAceMusicPartials(args[1]);
+                string filter = args.Length > 2 ? args[2] : null;
+                int okc = 0, failc = 0;
+                foreach (Core.Partial p in scan.Parts)
+                {
+                    if (filter != null && p.FileName.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    if (string.IsNullOrEmpty(p.Repo)) { Console.WriteLine("SKIP " + p.RelPath + "（catalog 没找到来源）"); continue; }
+                    Console.WriteLine("=== " + p.RelPath + " <- " + p.Repo + " @ " + p.Revision);
+                    string err;
+                    int rc = Core.DownloadAcePart(p, Core.DefaultMirror, delegate (string s) { Console.WriteLine(s); }, null, out err);
+                    if (rc == 0) { okc++; Console.WriteLine("OK " + p.FileName); }
+                    else { failc++; Console.WriteLine("FAIL " + p.FileName + " : " + (err ?? ("aria2 exit " + rc))); }
+                }
+                Console.WriteLine("done ok=" + okc + " fail=" + failc);
+                return failc == 0 ? 0 : 1;
             }
             if (args.Length > 0 && args[0] == "--to")
             {

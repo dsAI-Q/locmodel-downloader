@@ -9,6 +9,8 @@ LocModel 模型下载器（便携版）
 3. 勾选文件后点「开始下载」。勾选 .gguf 时会自动带上 mmproj / 分片。
 4. 图片/视频模型：点「图片/视频配方下载」，选模型和量化，三件套一次下齐。
 5. 想把 LocModel 里正在下载的任务交给它：先在 LocModel 里暂停，再点「接管正在下载的」。
+   ACE Music：先退出 ACE Music，再点「接管 ACE Music 下载」。它会扫描 D:\ACE Music\models 下的
+   <文件名>.<sha256>.part，从 ACE 的 catalog 解析出 repo/revision/path 后用 aria2 重下，并核对 sha256。
 6. 批量下载：点右上「批量队列」，按三种写法添加任务：
 
      owner/repo                 自动选一个量化（优先 Q8_0）并带上 mmproj

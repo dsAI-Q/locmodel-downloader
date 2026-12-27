@@ -4,7 +4,7 @@
 
 LocModel 官网：<https://locmodel.com/>
 
-当前版本 **1.1.22** · [下载最新版](../../releases/latest) · [更新记录](#更新记录)
+当前版本 **1.1.23** · [下载最新版](../../releases/latest) · [更新记录](#更新记录)
 
 ![主界面](screenshots/main-1.1.2.png)
 
@@ -87,6 +87,15 @@ screenshots/            界面截图
 - 下载时令牌会出现在 aria2 的命令行参数里，同机其他进程理论上可见（单用户机器风险低）
 
 ## 更新记录
+
+**1.1.23**
+- 新增「接管 ACE Music 下载」：扫描 `D:\ACE Music\models` 下 ACE Music 的半成品 `<文件名>.<sha256>.part`，从 ACE Music 安装目录（`acemusic.exe` / `acemusic-desktop.exe`）内嵌的 catalog 解析 `repo / revision / path / size / sha256`，按固定的 revision URL 交给 aria2 接管，下完自动核对 sha256
+- 安全闸：检测到 ACE Music 正在运行会拦下并要求先退出；确认框会说明会先删掉 ACE 的 `.part` 从头下（ACE 自己的 `.part` 本来能续传）
+- 下载 URL 支持 `resolve/<revision>/...`（原来 HF 固定用 main）；新增命令行 `--ace-scan <models 目录>` 和 `--ace-download <models 目录> [文件名]`
+
+**1.1.22**
+- 修复「接管正在下载的」和「继续未完成」在仓库带子目录时 404：LocModel 的 `.part` 是平铺保存的，丢掉了 `unsloth/UD-IQ3_XXS/` 这样的仓库内目录；现在按文件名回查仓库文件列表，把真实子路径补回来（日志多一行「补齐仓库内路径」）
+- 新增命令行 `--resolve <repo> <文件>`
 
 **1.1.21**
 - 续传可选来源：「继续未完成」右下角新增「来源」，默认**自动：仓库在魔塔就用魔塔**，魔塔没有该仓库再回退 HF 镜像；魔塔失败也会自动用 HF 重试一次
