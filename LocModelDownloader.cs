@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.23.0")]
-[assembly: AssemblyFileVersion("1.1.23.0")]
+[assembly: AssemblyVersion("1.1.24.0")]
+[assembly: AssemblyFileVersion("1.1.24.0")]
 
 namespace LocModelDownloader
 {
@@ -1687,6 +1687,121 @@ namespace LocModelDownloader
                 return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
             });
             return list;
+        }
+
+        // ---- 按名称搜索模型（HF 镜像 / 魔塔，公开接口，不需要 VPN） ----
+        public class SearchHit
+        {
+            public Source Src;
+            public string Repo;
+            public long Downloads;
+            public long Likes;
+            public string Updated;
+        }
+
+        static string SearchGet(string url, Source src)
+        {
+            HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
+            req.UserAgent = "Mozilla/5.0 LocModelDownloader";
+            req.Timeout = 20000;
+            req.ReadWriteTimeout = 20000;
+            return ReadBody(req, src);
+        }
+
+        public static List<SearchHit> SearchHf(string mirror, string query, int limit)
+        {
+            if (string.IsNullOrEmpty(query) || string.IsNullOrEmpty(mirror)) return new List<SearchHit>();
+            string q = Uri.EscapeDataString(query.Trim());
+            string baseUrl = mirror.TrimEnd('/') + "/api/models?search=" + q + "&sort=downloads&direction=-1&limit=" + limit;
+            List<SearchHit> list = ParseHfSearch(SearchGet(baseUrl + "&filter=gguf", Source.HF));
+            if (list.Count == 0) list = ParseHfSearch(SearchGet(baseUrl, Source.HF));
+            return list;
+        }
+
+        static List<SearchHit> ParseHfSearch(string body)
+        {
+            List<SearchHit> list = new List<SearchHit>();
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            js.MaxJsonLength = 64 * 1024 * 1024;
+            object v;
+            object o = null;
+            try { o = js.DeserializeObject(body); } catch { }
+            System.Collections.IEnumerable seq = o as System.Collections.IEnumerable;
+            if (seq == null) return list;
+            foreach (object item in seq)
+            {
+                Dictionary<string, object> d = item as Dictionary<string, object>;
+                if (d == null) continue;
+                string id = d.TryGetValue("id", out v) && v != null ? v.ToString() : null;
+                if (string.IsNullOrEmpty(id)) continue;
+                SearchHit h = new SearchHit();
+                h.Src = Source.HF;
+                h.Repo = id;
+                long dl, lk;
+                if (d.TryGetValue("downloads", out v) && v != null && long.TryParse(v.ToString(), out dl)) h.Downloads = dl;
+                if (d.TryGetValue("likes", out v) && v != null && long.TryParse(v.ToString(), out lk)) h.Likes = lk;
+                if (d.TryGetValue("lastModified", out v) && v != null) h.Updated = v.ToString();
+                list.Add(h);
+            }
+            return list;
+        }
+
+        public static List<SearchHit> SearchMs(string query, int limit)
+        {
+            if (string.IsNullOrEmpty(query)) return new List<SearchHit>();
+            string q = Uri.EscapeDataString(query.Trim());
+            string baseUrl = "https://modelscope.cn/openapi/v1/models?search=" + q + "&page_number=1&page_size=" + limit + "&sort=downloads";
+            List<SearchHit> list = ParseMsSearch(SearchGet(baseUrl + "&filter.library=gguf", Source.MS));
+            if (list.Count == 0) list = ParseMsSearch(SearchGet(baseUrl, Source.MS));
+            return list;
+        }
+
+        static List<SearchHit> ParseMsSearch(string body)
+        {
+            List<SearchHit> list = new List<SearchHit>();
+            JavaScriptSerializer js = new JavaScriptSerializer();
+            js.MaxJsonLength = 64 * 1024 * 1024;
+            object v;
+            Dictionary<string, object> root = null;
+            try { root = js.DeserializeObject(body) as Dictionary<string, object>; } catch { }
+            if (root == null) return list;
+            object data = root.TryGetValue("data", out v) ? v : null;
+            Dictionary<string, object> dd = data as Dictionary<string, object>;
+            if (dd == null) return list;
+            object models = dd.TryGetValue("models", out v) ? v : null;
+            System.Collections.IEnumerable seq = models as System.Collections.IEnumerable;
+            if (seq == null) return list;
+            foreach (object item in seq)
+            {
+                Dictionary<string, object> d = item as Dictionary<string, object>;
+                if (d == null) continue;
+                string id = d.TryGetValue("id", out v) && v != null ? v.ToString() : null;
+                if (string.IsNullOrEmpty(id)) continue;
+                SearchHit h = new SearchHit();
+                h.Src = Source.MS;
+                h.Repo = id;
+                long dl, lk;
+                if (d.TryGetValue("downloads", out v) && v != null && long.TryParse(v.ToString(), out dl)) h.Downloads = dl;
+                if (d.TryGetValue("likes", out v) && v != null && long.TryParse(v.ToString(), out lk)) h.Likes = lk;
+                if (d.TryGetValue("last_modified", out v) && v != null)
+                {
+                    string lm = v.ToString();
+                    if (lm.Length >= 10) lm = lm.Substring(0, 10);
+                    h.Updated = lm;
+                }
+                list.Add(h);
+            }
+            return list;
+        }
+
+        public static List<SearchHit> SearchAll(string hfMirror, string query, int perSource, List<string> errors)
+        {
+            List<SearchHit> all = new List<SearchHit>();
+            try { all.AddRange(SearchHf(hfMirror, query, perSource)); }
+            catch (Exception ex) { if (errors != null) errors.Add("HF 镜像：" + ex.Message); }
+            try { all.AddRange(SearchMs(query, perSource)); }
+            catch (Exception ex) { if (errors != null) errors.Add("魔塔：" + ex.Message); }
+            return all;
         }
 
         static List<FileEntry> FetchHf(string mirror, string repo)
@@ -3482,6 +3597,76 @@ namespace LocModelDownloader
         }
     }
 
+    class SearchForm : Form
+    {
+        ListView lv;
+        List<Core.SearchHit> hits;
+        public Core.SearchHit Picked;
+
+        public SearchForm(List<Core.SearchHit> results, string query, string errorNote)
+        {
+            hits = results;
+            Text = "搜索模型：" + query;
+            Width = 780; Height = 500;
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            Font = new Font("Microsoft YaHei UI", 9f);
+            Core.ApplyIcon(this);
+
+            lv = new ListView();
+            lv.SetBounds(12, 12, 740, 400);
+            lv.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            lv.View = View.Details;
+            lv.FullRowSelect = true;
+            lv.GridLines = true;
+            lv.HideSelection = false;
+            lv.Columns.Add("来源", 70);
+            lv.Columns.Add("仓库（双击或点选用填入）", 400);
+            lv.Columns.Add("下载", 100);
+            lv.Columns.Add("赞", 70);
+            lv.Columns.Add("更新时间", 90);
+            foreach (Core.SearchHit h in hits)
+            {
+                ListViewItem it = new ListViewItem(h.Src == Source.MS ? "魔塔" : "HF镜像");
+                it.SubItems.Add(h.Repo);
+                it.SubItems.Add(h.Downloads.ToString("N0"));
+                it.SubItems.Add(h.Likes.ToString("N0"));
+                it.SubItems.Add(h.Updated ?? "");
+                it.Tag = h;
+                lv.Items.Add(it);
+            }
+            lv.DoubleClick += delegate { Choose(); };
+
+            Label tip = new Label();
+            tip.Text = (string.IsNullOrEmpty(errorNote) ? "" : ("部分来源失败：" + errorNote + "；")) +
+                       "共 " + hits.Count + " 条（按下载量排）；选中一行点「选用」，会自动填入仓库并切换来源";
+            tip.SetBounds(12, 420, 740, 20);
+            tip.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+
+            Button ok = new Button(); ok.Text = "选用"; ok.SetBounds(580, 444, 90, 28);
+            ok.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            ok.Click += delegate { Choose(); };
+            Button close = new Button(); close.Text = "关闭"; close.SetBounds(678, 444, 74, 28);
+            close.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            close.DialogResult = DialogResult.Cancel;
+
+            AcceptButton = ok;
+            CancelButton = close;
+            Controls.AddRange(new Control[] { lv, tip, ok, close });
+        }
+
+        void Choose()
+        {
+            if (lv.SelectedItems.Count == 0)
+            {
+                MessageBox.Show(this, "先在上面的列表里选中一个模型。", "提示");
+                return;
+            }
+            Picked = lv.SelectedItems[0].Tag as Core.SearchHit;
+            DialogResult = DialogResult.OK;
+        }
+    }
+
     class DirForm : Form
     {
         public string NewDir;
@@ -4230,6 +4415,8 @@ namespace LocModelDownloader
         PictureBox pictureBox1;
         Label lblStatus, lblTarget;
         Button btnList, btnStart, btnAll, btnNone, btnCancel, btnResume;
+        Button btnSearch;
+        TextBox txtSearch;
         CheckBox chkAuto, chkShutdown;
         List<Core.FileEntry> files = new List<Core.FileEntry>();
         volatile bool cancelFlag;
@@ -4275,6 +4462,15 @@ namespace LocModelDownloader
 
             btnList = new Button(); btnList.Text = "获取文件列表"; btnList.SetBounds(648, 32, 110, 26);
             btnList.Click += delegate { LoadList(); };
+
+            Label lSearch = new Label(); lSearch.Text = "按名称搜索模型："; lSearch.SetBounds(300, 66, 110, 20);
+            txtSearch = new TextBox(); txtSearch.SetBounds(414, 64, 224, 24);
+            txtSearch.KeyDown += delegate (object s, KeyEventArgs ke)
+            {
+                if (ke.KeyCode == Keys.Enter) { ke.SuppressKeyPress = true; SearchModels(); }
+            };
+            btnSearch = new Button(); btnSearch.Text = "搜索模型"; btnSearch.SetBounds(648, 62, 110, 26);
+            btnSearch.Click += delegate { SearchModels(); };
 
             Button btnToken = new Button(); btnToken.Text = "Token 设置"; btnToken.SetBounds(648, 60, 110, 26);
             btnToken.Click += delegate
@@ -4472,7 +4668,7 @@ namespace LocModelDownloader
                 "图片/视频模型请用「图片/视频配方下载」；多任务用「批量队列」；校验已下载的文件用「校验文件」。";
 
             Controls.AddRange(new Control[] {
-                l1, txtRepo, l2, cboSource, txtMirror, btnList, btnToken, btnRepoView, btnDir, btnQueue, btnVerify, l3, clb, pnlBrand,
+                l1, txtRepo, l2, cboSource, txtMirror, btnList, lSearch, txtSearch, btnSearch, btnToken, btnRepoView, btnDir, btnQueue, btnVerify, l3, clb, pnlBrand,
                 btnAll, btnNone, chkAuto, chkShutdown, btnStart, btnCancel, btnTakeover, btnAce, btnResume, btnRecipe, lblTarget, lblStatus, txtLog
             });
 
@@ -4749,6 +4945,7 @@ namespace LocModelDownloader
             btnStart.Enabled = !b;
             btnCancel.Enabled = b;
             btnList.Enabled = !b;
+            if (btnSearch != null) btnSearch.Enabled = !b;
             btnQueue.Enabled = !b;
             btnVerify.Enabled = !b;
             btnDir.Enabled = !b;
@@ -5080,6 +5277,44 @@ namespace LocModelDownloader
                     {
                         if (tf.ShowDialog(this) != DialogResult.OK) throw;
                     }
+                }
+            }
+        }
+
+        async void SearchModels()
+        {
+            if (busy) return;
+            string q = txtSearch.Text.Trim();
+            if (q.Length == 0)
+            {
+                MessageBox.Show(this, "先输入要搜索的模型名称，例如：Qwen4-35B、Qwen3.5、DeepSeek", "搜索模型");
+                txtSearch.Focus();
+                return;
+            }
+            btnSearch.Enabled = false;
+            lblStatus.Text = "正在搜索（HF 镜像 + 魔塔）：" + q + " …";
+            List<Core.SearchHit> hits = null;
+            List<string> errs = new List<string>();
+            string mirror = EffectiveHfMirror;
+            try { hits = await Task.Run(() => Core.SearchAll(mirror, q, 20, errs)); }
+            catch (Exception ex) { errs.Add(ex.Message); }
+            if (!busy) btnSearch.Enabled = true;
+            if (hits == null) hits = new List<Core.SearchHit>();
+            if (hits.Count == 0)
+            {
+                lblStatus.Text = "搜索没有结果：" + q;
+                MessageBox.Show(this, "没有搜到匹配「" + q + "」的模型。" +
+                    (errs.Count > 0 ? "\r\n\r\n部分来源出错：\r\n" + string.Join("\r\n", errs.ToArray()) : ""), "搜索模型");
+                return;
+            }
+            lblStatus.Text = "搜到 " + hits.Count + " 个候选：" + q;
+            using (SearchForm sf = new SearchForm(hits, q, errs.Count > 0 ? string.Join("；", errs.ToArray()) : null))
+            {
+                if (sf.ShowDialog(this) == DialogResult.OK && sf.Picked != null)
+                {
+                    txtRepo.Text = sf.Picked.Repo;
+                    cboSource.SelectedIndex = sf.Picked.Src == Source.MS ? 1 : 0;
+                    LoadList();
                 }
             }
         }
@@ -5505,6 +5740,27 @@ namespace LocModelDownloader
                 if (ws.Count == 0) Console.WriteLine("OK: 没有发现问题");
                 foreach (string w in ws) Console.WriteLine("WARN: " + w);
                 return ws.Count == 0 ? 0 : 1;
+            }
+            if (args.Length > 0 && args[0] == "--search")
+            {
+                if (args.Length < 2) { Console.WriteLine("usage: --search <关键词> [hf|ms|all]"); return 2; }
+                string where = args.Length > 2 ? args[2].ToLowerInvariant() : "all";
+                List<string> errs = new List<string>();
+                List<Core.SearchHit> hits = new List<Core.SearchHit>();
+                if (where != "ms")
+                {
+                    try { hits.AddRange(Core.SearchHf(Core.DefaultMirror, args[1], 20)); }
+                    catch (Exception ex) { errs.Add("HF: " + ex.Message); }
+                }
+                if (where != "hf")
+                {
+                    try { hits.AddRange(Core.SearchMs(args[1], 20)); }
+                    catch (Exception ex) { errs.Add("MS: " + ex.Message); }
+                }
+                foreach (Core.SearchHit h in hits)
+                    Console.WriteLine((h.Src == Source.MS ? "MS " : "HF ") + h.Repo + "\tdl=" + h.Downloads + " likes=" + h.Likes + (string.IsNullOrEmpty(h.Updated) ? "" : "  " + h.Updated));
+                foreach (string e in errs) Console.WriteLine("ERR " + e);
+                return hits.Count > 0 ? 0 : 1;
             }
             if (args.Length > 0 && args[0] == "--resolve")
             {

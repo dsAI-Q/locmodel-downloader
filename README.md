@@ -4,7 +4,7 @@
 
 LocModel 官网：<https://locmodel.com/>
 
-当前版本 **1.1.23** · [下载最新版](../../releases/latest) · [更新记录](#更新记录)
+当前版本 **1.1.24** · [下载最新版](../../releases/latest) · [更新记录](#更新记录)
 
 ![主界面](screenshots/main-1.1.2.png)
 
@@ -87,6 +87,11 @@ screenshots/            界面截图
 - 下载时令牌会出现在 aria2 的命令行参数里，同机其他进程理论上可见（单用户机器风险低）
 
 ## 更新记录
+
+**1.1.24**
+- 新增「搜索模型」：输入模型名称（如 Qwen4-35B、DeepSeek、Z-Image），同时搜 HF 镜像（`/api/models?search=...&filter=gguf&sort=downloads`）和魔塔（`/openapi/v1/models?search=...&filter.library=gguf&sort=downloads`），候选列表显示来源、仓库、下载量、赞、更新时间；双击或点「选用」填入仓库框，自动切换来源并拉文件列表
+- 全程不需要 VPN（hf-mirror / modelscope.cn 直连）；`gguf` 过滤搜不到时自动去掉过滤再搜一次（非 GGUF 仓库也能搜到）
+- 新增命令行 `--search <关键词> [hf|ms|all]`
 
 **1.1.23**
 - 新增「接管 ACE Music 下载」：扫描 `D:\ACE Music\models` 下 ACE Music 的半成品 `<文件名>.<sha256>.part`，从 ACE Music 安装目录（`acemusic.exe` / `acemusic-desktop.exe`）内嵌的 catalog 解析 `repo / revision / path / size / sha256`，按固定的 revision URL 交给 aria2 接管，下完自动核对 sha256
