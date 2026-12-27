@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.25.0")]
-[assembly: AssemblyFileVersion("1.1.25.0")]
+[assembly: AssemblyVersion("1.1.26.0")]
+[assembly: AssemblyFileVersion("1.1.26.0")]
 
 namespace LocModelDownloader
 {
@@ -1712,6 +1712,19 @@ namespace LocModelDownloader
             public long Downloads;
             public long Likes;
             public string Updated;
+            public long SizeBytes;
+        }
+
+        public static string FormatSize(long bytes)
+        {
+            if (bytes <= 0) return "-";
+            double gb = bytes / 1073741824.0;
+            if (gb >= 1.0) return gb.ToString("0.##") + " GB";
+            double mb = bytes / 1048576.0;
+            if (mb >= 1.0) return mb.ToString("0.#") + " MB";
+            double kb = bytes / 1024.0;
+            if (kb >= 1.0) return kb.ToString("0.#") + " KB";
+            return bytes + " B";
         }
 
         static string SearchGet(string url, Source src)
@@ -1730,7 +1743,32 @@ namespace LocModelDownloader
             string baseUrl = mirror.TrimEnd('/') + "/api/models?search=" + q + "&sort=downloads&direction=-1&limit=" + limit;
             List<SearchHit> list = ParseHfSearch(SearchGet(baseUrl + "&filter=gguf", Source.HF));
             if (list.Count == 0) list = ParseHfSearch(SearchGet(baseUrl, Source.HF));
+            FillHfSearchSizes(mirror, list);
             return list;
+        }
+
+        static void FillHfSearchSizes(string mirror, List<SearchHit> list)
+        {
+            if (list == null || list.Count == 0) return;
+            try
+            {
+                Parallel.ForEach(list, new ParallelOptions { MaxDegreeOfParallelism = 6 }, delegate (SearchHit h)
+                {
+                    if (h == null || h.SizeBytes > 0) return;
+                    try
+                    {
+                        List<FileEntry> files = FetchFiles(Source.HF, mirror, h.Repo);
+                        long total = 0;
+                        foreach (FileEntry fe in files)
+                        {
+                            if (fe != null && fe.Size > 0) total += fe.Size;
+                        }
+                        h.SizeBytes = total;
+                    }
+                    catch { }
+                });
+            }
+            catch { }
         }
 
         static List<SearchHit> ParseHfSearch(string body)
@@ -1798,6 +1836,11 @@ namespace LocModelDownloader
                 long dl, lk;
                 if (d.TryGetValue("downloads", out v) && v != null && long.TryParse(v.ToString(), out dl)) h.Downloads = dl;
                 if (d.TryGetValue("likes", out v) && v != null && long.TryParse(v.ToString(), out lk)) h.Likes = lk;
+                if (d.TryGetValue("file_size", out v) && v != null)
+                {
+                    long sz;
+                    if (long.TryParse(v.ToString(), out sz)) h.SizeBytes = sz;
+                }
                 if (d.TryGetValue("last_modified", out v) && v != null)
                 {
                     string lm = v.ToString();
@@ -3622,28 +3665,38 @@ namespace LocModelDownloader
         {
             hits = results;
             Text = "搜索模型：" + query;
-            Width = 780; Height = 500;
+            ClientSize = new Size(980, 500);
+            MinimumSize = new Size(820, 400);
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.Sizable;
             Font = new Font("Microsoft YaHei UI", 9f);
             Core.ApplyIcon(this);
 
+            int cw = ClientSize.Width;
+            int ch = ClientSize.Height;
+            int btnH = 32, btnW1 = 96, btnW2 = 84, gap = 10, margin = 12;
+            int btnTop = ch - margin - btnH;
+            int tipTop = btnTop - 8 - 20;
+            int listH = tipTop - 8 - 12;
+
             lv = new ListView();
-            lv.SetBounds(12, 12, 740, 400);
+            lv.SetBounds(12, 12, cw - 24, listH);
             lv.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
             lv.View = View.Details;
             lv.FullRowSelect = true;
             lv.GridLines = true;
             lv.HideSelection = false;
-            lv.Columns.Add("来源", 70);
-            lv.Columns.Add("仓库（双击或点选用填入）", 400);
-            lv.Columns.Add("下载", 100);
-            lv.Columns.Add("赞", 70);
-            lv.Columns.Add("更新时间", 90);
+            lv.Columns.Add("来源", 64);
+            lv.Columns.Add("仓库（双击或点选用填入）", 500);
+            lv.Columns.Add("模型大小", 104);
+            lv.Columns.Add("下载", 96);
+            lv.Columns.Add("赞", 56);
+            lv.Columns.Add("更新时间", 96);
             foreach (Core.SearchHit h in hits)
             {
                 ListViewItem it = new ListViewItem(h.Src == Source.MS ? "魔塔" : "HF镜像");
                 it.SubItems.Add(h.Repo);
+                it.SubItems.Add(Core.FormatSize(h.SizeBytes));
                 it.SubItems.Add(h.Downloads.ToString("N0"));
                 it.SubItems.Add(h.Likes.ToString("N0"));
                 it.SubItems.Add(h.Updated ?? "");
@@ -3655,13 +3708,15 @@ namespace LocModelDownloader
             Label tip = new Label();
             tip.Text = (string.IsNullOrEmpty(errorNote) ? "" : ("部分来源失败：" + errorNote + "；")) +
                        "共 " + hits.Count + " 条（按下载量排）；选中一行点「选用」，会自动填入仓库并切换来源";
-            tip.SetBounds(12, 420, 740, 20);
+            tip.SetBounds(12, tipTop, cw - 24, 20);
             tip.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
 
-            Button ok = new Button(); ok.Text = "选用"; ok.SetBounds(580, 444, 90, 28);
+            Button ok = new Button(); ok.Text = "选用";
+            ok.SetBounds(cw - margin - btnW2 - gap - btnW1, btnTop, btnW1, btnH);
             ok.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
             ok.Click += delegate { Choose(); };
-            Button close = new Button(); close.Text = "关闭"; close.SetBounds(678, 444, 74, 28);
+            Button close = new Button(); close.Text = "关闭";
+            close.SetBounds(cw - margin - btnW2, btnTop, btnW2, btnH);
             close.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
             close.DialogResult = DialogResult.Cancel;
 
@@ -4487,14 +4542,14 @@ namespace LocModelDownloader
             btnSearch = new Button(); btnSearch.Text = "搜索模型"; btnSearch.SetBounds(648, 62, 110, 26);
             btnSearch.Click += delegate { SearchModels(); };
 
-            Button btnToken = new Button(); btnToken.Text = "Token 设置"; btnToken.SetBounds(648, 60, 110, 26);
+            Button btnToken = new Button(); btnToken.Text = "Token 设置"; btnToken.SetBounds(648, 90, 110, 26);
             btnToken.Click += delegate
             {
                 TokenForm tf = new TokenForm();
                 if (tf.ShowDialog(this) == DialogResult.OK) lblStatus.Text = "令牌已保存（本机加密）";
             };
 
-            Button btnRepoView = new Button(); btnRepoView.Text = "查看仓库"; btnRepoView.SetBounds(648, 88, 110, 26);            btnRepoView.Click += delegate
+            Button btnRepoView = new Button(); btnRepoView.Text = "查看仓库"; btnRepoView.SetBounds(648, 118, 110, 26);            btnRepoView.Click += delegate
             {
                 string repo = Core.NormRepo(txtRepo.Text);
                 if (repo.Length < 3) { MessageBox.Show(this, "先填仓库名。", "提示"); return; }
@@ -4507,7 +4562,7 @@ namespace LocModelDownloader
                 catch { }
             };
 
-            btnDir = new Button(); btnDir.Text = "模型目录"; btnDir.SetBounds(648, 116, 110, 26);
+            btnDir = new Button(); btnDir.Text = "模型目录"; btnDir.SetBounds(648, 146, 110, 26);
             btnDir.Click += delegate
             {
                 using (DirForm df = new DirForm(modelsDir))
@@ -4522,7 +4577,7 @@ namespace LocModelDownloader
                 }
             };
 
-            btnQueue = new Button(); btnQueue.Text = "批量队列"; btnQueue.SetBounds(648, 144, 110, 26);
+            btnQueue = new Button(); btnQueue.Text = "批量队列"; btnQueue.SetBounds(648, 174, 110, 26);
             btnQueue.Click += delegate
             {
                 // 预填也要按链接识别来源，否则粘魔塔/C站链接会把任务错标成 HF
@@ -4561,7 +4616,7 @@ namespace LocModelDownloader
                 qf.ShowDialog(this);
             };
 
-            btnVerify = new Button(); btnVerify.Text = "校验文件"; btnVerify.SetBounds(648, 172, 110, 26);
+            btnVerify = new Button(); btnVerify.Text = "校验文件"; btnVerify.SetBounds(648, 202, 110, 26);
             btnVerify.Click += delegate
             {
                 using (VerifyForm vf = new VerifyForm(EffectiveHfMirror)) vf.ShowDialog(this);
@@ -4647,7 +4702,7 @@ namespace LocModelDownloader
             btnTakeover = new Button(); btnTakeover.Text = "接管正在下载的"; btnTakeover.SetBounds(16, 390, 152, 26);
             btnTakeover.Click += delegate { Takeover(); };
 
-            btnAce = new Button(); btnAce.Text = "接管 ACE Music 下载"; btnAce.SetBounds(176, 358, 170, 26);
+            btnAce = new Button(); btnAce.Text = "接管 ACE Music"; btnAce.SetBounds(648, 230, 110, 26);
             btnAce.Click += delegate { TakeoverAce(); };
 
             btnResume = new Button(); btnResume.Text = "继续未完成"; btnResume.SetBounds(600, 390, 158, 26);
@@ -5784,7 +5839,7 @@ namespace LocModelDownloader
                     catch (Exception ex) { errs.Add("MS: " + ex.Message); }
                 }
                 foreach (Core.SearchHit h in hits)
-                    Console.WriteLine((h.Src == Source.MS ? "MS " : "HF ") + h.Repo + "\tdl=" + h.Downloads + " likes=" + h.Likes + (string.IsNullOrEmpty(h.Updated) ? "" : "  " + h.Updated));
+                    Console.WriteLine((h.Src == Source.MS ? "MS " : "HF ") + h.Repo + "\tsize=" + Core.FormatSize(h.SizeBytes) + "\tdl=" + h.Downloads + " likes=" + h.Likes + (string.IsNullOrEmpty(h.Updated) ? "" : "  " + h.Updated));
                 foreach (string e in errs) Console.WriteLine("ERR " + e);
                 return hits.Count > 0 ? 0 : 1;
             }
@@ -6172,4 +6227,3 @@ namespace LocModelDownloader
         }
     }
 }
-
