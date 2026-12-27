@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.26.0")]
-[assembly: AssemblyFileVersion("1.1.26.0")]
+[assembly: AssemblyVersion("1.1.27.0")]
+[assembly: AssemblyFileVersion("1.1.27.0")]
 
 namespace LocModelDownloader
 {
@@ -174,15 +174,27 @@ namespace LocModelDownloader
         // 全部下载完成后自动关机：先排计划（shutdown /s /t N），弹窗可撤销
         public static void ArmShutdown(IWin32Window owner, int seconds)
         {
+            int code = -1;
+            string err = null;
             try
             {
-                Process.Start(new ProcessStartInfo("shutdown.exe",
+                string exe = Path.Combine(Environment.SystemDirectory, "shutdown.exe");
+                if (!File.Exists(exe)) exe = "shutdown.exe";
+                ProcessStartInfo psi = new ProcessStartInfo(exe,
                     "/s /t " + seconds + " /c \"LocModel下载器：全部下载完成，即将关机\"")
-                { CreateNoWindow = true, UseShellExecute = false });
+                { CreateNoWindow = true, UseShellExecute = false };
+                using (Process p = Process.Start(psi))
+                {
+                    if (p != null && p.WaitForExit(8000)) code = p.ExitCode;
+                }
             }
-            catch (Exception ex)
+            catch (Exception ex) { err = ex.Message; }
+            if (!string.IsNullOrEmpty(err) || code != 0)
             {
-                if (owner != null) MessageBox.Show(owner, "设置自动关机失败：" + ex.Message, "自动关机");
+                if (owner != null)
+                    MessageBox.Show(owner, "设置自动关机失败" + (code != 0 && code != -1 ? "（shutdown 退出码 " + code + "）" : "") +
+                        "：" + (err ?? (code == -1 ? "关机命令没有正常返回" : "系统拒绝了关机命令")) +
+                        "\r\n\r\n可能原因：系统策略禁止关机，或当前账户没有关机权限。", "自动关机");
                 return;
             }
             using (ShutdownForm f = new ShutdownForm(seconds)) f.ShowDialog(owner);
@@ -5130,6 +5142,11 @@ namespace LocModelDownloader
                 catch (Exception ex) { fail++; LogUi("=== 异常：" + ex.Message); }
             }
             SetBusyUi(false);
+            if (chkShutdown.Checked && ok > 0 && fail == 0 && !cancelFlag && !IsDisposed)
+            {
+                Core.ArmShutdown(this, 60);
+                return;
+            }
             if (!IsDisposed) MessageBox.Show(this, "接管结束：成功 " + ok + "，失败 " + fail, "完成");
         }
 
@@ -5225,6 +5242,11 @@ namespace LocModelDownloader
                 catch (Exception ex) { fail++; LogUi("=== 异常：" + ex.Message); }
             }
             SetBusyUi(false);
+            if (chkShutdown.Checked && ok > 0 && fail == 0 && !cancelFlag && !IsDisposed)
+            {
+                Core.ArmShutdown(this, 60);
+                return;
+            }
             if (!IsDisposed) MessageBox.Show(this, "ACE Music 接管结束：成功 " + ok + "，失败 " + fail, "完成");
         }
 
@@ -5324,6 +5346,11 @@ namespace LocModelDownloader
             foreach (string s in Core.RecipeIssues(modelsDir))
                 if (s.StartsWith(title)) extra += "\r\n- " + s;
             lblStatus.Text = "配方下载结束：成功 " + ok + "，失败 " + fail;
+            if (chkShutdown.Checked && ok > 0 && fail == 0 && !cancelFlag && !IsDisposed)
+            {
+                Core.ArmShutdown(this, 60);
+                return;
+            }
             if (!IsDisposed)
                 MessageBox.Show(this, "配方下载结束：成功 " + ok + "，失败 " + fail +
                     (extra.Length > 0 ? "\r\n\r\n仍不完整：" + extra : "\r\n\r\n三件套已齐全（主体在配方目录，编码器/VAE 在 image\\common）") +
