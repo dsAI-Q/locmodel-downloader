@@ -18,8 +18,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("LocModel Downloader")]
 [assembly: AssemblyCompany("大圣Ai自习室")]
 [assembly: AssemblyDescription("LocModel 模型/配方下载器（aria2 多线程、断点续传、批量队列）")]
-[assembly: AssemblyVersion("1.1.27.0")]
-[assembly: AssemblyFileVersion("1.1.27.0")]
+[assembly: AssemblyVersion("1.1.28.0")]
+[assembly: AssemblyFileVersion("1.1.28.0")]
 
 namespace LocModelDownloader
 {
@@ -794,6 +794,125 @@ namespace LocModelDownloader
             for (int i = 0; i < ka.Count; i++)
                 if (!string.Equals(ka[i], kb[i], StringComparison.OrdinalIgnoreCase)) return false;
             return true;
+        }
+
+        // ---------- 下载历史 ----------
+        public class HistoryEntry
+        {
+            public string Time;
+            public string Src;      // hf / ms / cv
+            public string Repo;
+            public string Path;     // 仓库内路径
+            public string SaveAs;
+            public string Dir;
+            public long Size;
+            public string Hash;
+            public string Url;
+            public string Revision;
+            public string FullPath { get { return string.IsNullOrEmpty(Dir) ? SaveAs : System.IO.Path.Combine(Dir, SaveAs); } }
+        }
+
+        public static string HistoryFile()
+        {
+            try
+            {
+                string dir = DataDir();
+                if (dir == null) return null;
+                return Path.Combine(dir, "history.json");
+            }
+            catch { return null; }
+        }
+
+        public static List<HistoryEntry> LoadHistory()
+        {
+            List<HistoryEntry> list = new List<HistoryEntry>();
+            try
+            {
+                string f = HistoryFile();
+                if (f == null || !File.Exists(f)) return list;
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                js.MaxJsonLength = 64 * 1024 * 1024;
+                object v;
+                object o = js.DeserializeObject(File.ReadAllText(f, Encoding.UTF8));
+                System.Collections.IEnumerable seq = o as System.Collections.IEnumerable;
+                if (seq == null) return list;
+                foreach (object item in seq)
+                {
+                    Dictionary<string, object> d = item as Dictionary<string, object>;
+                    if (d == null) continue;
+                    HistoryEntry h = new HistoryEntry();
+                    if (d.TryGetValue("time", out v) && v != null) h.Time = v.ToString();
+                    if (d.TryGetValue("src", out v) && v != null) h.Src = v.ToString();
+                    if (d.TryGetValue("repo", out v) && v != null) h.Repo = v.ToString();
+                    if (d.TryGetValue("path", out v) && v != null) h.Path = v.ToString();
+                    if (d.TryGetValue("saveAs", out v) && v != null) h.SaveAs = v.ToString();
+                    if (d.TryGetValue("dir", out v) && v != null) h.Dir = v.ToString();
+                    if (d.TryGetValue("size", out v) && v != null) { long sz; if (long.TryParse(v.ToString(), out sz)) h.Size = sz; }
+                    if (d.TryGetValue("hash", out v) && v != null) h.Hash = v.ToString();
+                    if (d.TryGetValue("url", out v) && v != null) h.Url = v.ToString();
+                    if (d.TryGetValue("revision", out v) && v != null) h.Revision = v.ToString();
+                    if (!string.IsNullOrEmpty(h.SaveAs) && !string.IsNullOrEmpty(h.Dir)) list.Add(h);
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        public static void SaveHistory(List<HistoryEntry> list)
+        {
+            try
+            {
+                string f = HistoryFile();
+                if (f == null) return;
+                List<object> arr = new List<object>();
+                foreach (HistoryEntry h in list)
+                {
+                    Dictionary<string, object> d = new Dictionary<string, object>();
+                    d["time"] = h.Time; d["src"] = h.Src; d["repo"] = h.Repo; d["path"] = h.Path;
+                    d["saveAs"] = h.SaveAs; d["dir"] = h.Dir; d["size"] = h.Size; d["hash"] = h.Hash;
+                    d["url"] = h.Url; d["revision"] = h.Revision;
+                    arr.Add(d);
+                }
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                string json = js.Serialize(arr);
+                string tmp = f + ".tmp";
+                File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                if (File.Exists(f))
+                {
+                    try { File.Replace(tmp, f, null); }
+                    catch { File.Copy(tmp, f, true); try { File.Delete(tmp); } catch { } }
+                }
+                else File.Move(tmp, f);
+            }
+            catch { }
+        }
+
+        public static void AddHistory(Source src, string repo, string pathInRepo, string saveAs, string dir,
+            string urlOverride, string hash, string revision)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(saveAs) || string.IsNullOrEmpty(dir)) return;
+                string full = Path.Combine(dir, saveAs);
+                List<HistoryEntry> list = LoadHistory();
+                for (int i = list.Count - 1; i >= 0; i--)
+                    if (string.Equals(list[i].FullPath, full, StringComparison.OrdinalIgnoreCase)) list.RemoveAt(i);
+                HistoryEntry h = new HistoryEntry();
+                h.Time = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                h.Src = src == Source.MS ? "ms" : (src == Source.Civitai ? "cv" : "hf");
+                h.Repo = NormRepo(repo);
+                h.Path = pathInRepo;
+                h.SaveAs = saveAs;
+                h.Dir = dir;
+                try { if (File.Exists(full)) h.Size = new FileInfo(full).Length; } catch { }
+                h.Hash = NormalizeHash(hash);
+                h.Url = urlOverride;
+                h.Revision = revision;
+                list.Insert(0, h);
+                if (list.Count > 300) list.RemoveRange(300, list.Count - 300);
+                SaveHistory(list);
+            }
+            catch { }
         }
 
         public static void SaveQueue(List<JobItem> jobs)
@@ -2230,6 +2349,7 @@ namespace LocModelDownloader
             public string Dir;
             public string Exe;
             public int CatalogCount;
+            public int SpecCount;
             public List<Partial> Parts = new List<Partial>();
         }
 
@@ -2299,6 +2419,8 @@ namespace LocModelDownloader
             r.Dir = modelsDir;
             r.Exe = FindAceExe(modelsDir);
             Dictionary<string, AceCatalogEntry> cat = LoadAceCatalog(r.Exe);
+            Dictionary<string, AceCatalogEntry> specs = LoadAceSpecs(r.Exe, modelsDir);
+            r.SpecCount = specs.Count;
             foreach (string k in cat.Keys) if (!k.StartsWith("sha:", StringComparison.Ordinal)) r.CatalogCount++;
             try
             {
@@ -2324,14 +2446,22 @@ namespace LocModelDownloader
                             pt.Sha256 = sha;
                             pt.AceMusic = true;
                             AceCatalogEntry e = null;
-                            if (!cat.TryGetValue("sha:" + sha, out e)) cat.TryGetValue(baseName, out e);
+                            bool fromSpec = false;
+                            string relNorm = (pt.RelPath ?? "").Replace('\\', '/');
+                            int slash = relNorm.LastIndexOf('/');
+                            string key = ((slash >= 0 ? relNorm.Substring(0, slash + 1) : "") + baseName).ToLowerInvariant();
+                            if (specs.TryGetValue(key, out e)) fromSpec = true;
+                            if (e == null)
+                            {
+                                if (!cat.TryGetValue("sha:" + sha, out e)) cat.TryGetValue(baseName, out e);
+                            }
                             if (e != null)
                             {
                                 pt.Repo = e.Repository;
                                 pt.Revision = e.Revision;
                                 pt.SubPath = e.Path;
                                 pt.Expected = e.Size;
-                                pt.SourceNote = "ACE Music";
+                                pt.SourceNote = fromSpec ? "ACE Music (audio.cpp)" : "ACE Music";
                             }
                             else
                             {
@@ -2347,6 +2477,76 @@ namespace LocModelDownloader
             catch { }
             r.Parts.Sort(delegate (Partial a, Partial b) { return string.Compare(a.RelPath, b.RelPath, StringComparison.OrdinalIgnoreCase); });
             return r;
+        }
+
+        // audio.cpp 的模型清单（audiocpp\model_specs\*.json）：本地相对路径 -> 仓库/版本/仓库内路径
+        public static Dictionary<string, AceCatalogEntry> LoadAceSpecs(string aceExe, string modelsDir)
+        {
+            Dictionary<string, AceCatalogEntry> map = new Dictionary<string, AceCatalogEntry>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string root = null;
+                if (!string.IsNullOrEmpty(aceExe)) root = Path.GetDirectoryName(aceExe);
+                else if (!string.IsNullOrEmpty(modelsDir) && Directory.Exists(modelsDir)) root = Path.GetDirectoryName(modelsDir.TrimEnd('\\', '/'));
+                if (root == null) return map;
+                string specDir = Path.Combine(root, "audiocpp", "model_specs");
+                if (!Directory.Exists(specDir)) return map;
+                JavaScriptSerializer js = new JavaScriptSerializer();
+                js.MaxJsonLength = 16 * 1024 * 1024;
+                object v;
+                foreach (string sp in Directory.GetFiles(specDir, "*.json"))
+                {
+                    try
+                    {
+                        Dictionary<string, object> j = js.DeserializeObject(File.ReadAllText(sp, Encoding.UTF8)) as Dictionary<string, object>;
+                        if (j == null) continue;
+                        object vv;
+                        Dictionary<string, object> defs = j.TryGetValue("package_defaults", out vv) ? vv as Dictionary<string, object> : null;
+                        Dictionary<string, object> dl = null;
+                        if (defs != null) dl = defs.TryGetValue("download", out vv) ? vv as Dictionary<string, object> : null;
+                        if (dl == null) continue;
+                        string repo = dl.TryGetValue("repo", out vv) && vv != null ? vv.ToString() : null;
+                        string rev = dl.TryGetValue("revision", out vv) && vv != null ? vv.ToString() : "main";
+                        if (string.IsNullOrEmpty(repo)) continue;
+                        object pk = j.TryGetValue("packages", out vv) ? vv : null;
+                        System.Collections.IEnumerable seq = pk as System.Collections.IEnumerable;
+                        if (seq == null) continue;
+                        foreach (object po in seq)
+                        {
+                            Dictionary<string, object> pkg = po as Dictionary<string, object>;
+                            if (pkg == null) continue;
+                            object pv;
+                            string tdir = pkg.TryGetValue("target_directory", out pv) && pv != null ? pv.ToString().Replace('\\', '/').Trim('/') : "";
+                            string strip = pkg.TryGetValue("strip_prefix", out pv) && pv != null ? pv.ToString().Replace('\\', '/').Trim('/') : "";
+                            object fo = pkg.TryGetValue("files", out pv) ? pv : null;
+                            System.Collections.IEnumerable fseq = fo as System.Collections.IEnumerable;
+                            if (fseq == null) continue;
+                            foreach (object fo2 in fseq)
+                            {
+                                string ff = fo2 == null ? null : fo2.ToString().Replace('\\', '/');
+                                if (string.IsNullOrEmpty(ff)) continue;
+                                string ff2 = ff;
+                                if (!string.IsNullOrEmpty(strip))
+                                {
+                                    if (ff.StartsWith(strip + "/", StringComparison.OrdinalIgnoreCase)) ff2 = ff.Substring(strip.Length + 1);
+                                    else if (string.Equals(ff, strip, StringComparison.OrdinalIgnoreCase)) ff2 = "";
+                                }
+                                if (string.IsNullOrEmpty(ff2)) continue;
+                                string local = "audio.cpp/packages/" + (string.IsNullOrEmpty(tdir) ? "" : tdir + "/") + ff2;
+                                AceCatalogEntry e = new AceCatalogEntry();
+                                e.Repository = NormRepo(repo);
+                                e.Revision = string.IsNullOrEmpty(rev) ? "main" : rev.Trim();
+                                e.Path = ff;
+                                e.Size = 0;
+                                map[local.ToLowerInvariant()] = e;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return map;
         }
 
         // 用 aria2 接管一个 ACE Music 半成品：删掉旧 .part（ACE 自己的 .part 能续传，这里从头下），下完核对 sha256
@@ -2544,6 +2744,7 @@ namespace LocModelDownloader
                 if (ok)
                 {
                     if (log != null) log("=== 已存在，跳过：" + saveAs);
+                    AddHistory(src, repo, subPath, saveAs, targetDir, urlOverride, expectHash, revision);
                     return 0;
                 }
                 try { File.Delete(outPath); } catch { }
@@ -2681,6 +2882,7 @@ namespace LocModelDownloader
                     return -4;
                 }
             }
+            AddHistory(src, repo, subPath, saveAs, targetDir, urlOverride, expectHash, revision);
             return 0;
         }
 
@@ -2816,9 +3018,9 @@ namespace LocModelDownloader
                 int checkedCount = 0;
                 foreach (FileEntry f in selected)
                 {
-                    if (checkedCount >= 12)
+                    if (checkedCount >= 99)
                     {
-                        warn.Add("勾选文件较多，只校验了前 12 个链接，其余未检查。");
+                        warn.Add("勾选文件较多，只校验了前 99 个链接，其余未检查。");
                         break;
                     }
                     checkedCount++;
@@ -3667,11 +3869,140 @@ namespace LocModelDownloader
         }
     }
 
+    class HistoryForm : Form
+    {
+        ListView lv;
+        Label lblPath;
+        Button btnOpen, btnAgain, btnClose;
+        List<Core.HistoryEntry> entries = new List<Core.HistoryEntry>();
+        public bool AddedToQueue;
+
+        public HistoryForm()
+        {
+            Text = "下载历史";
+            Width = 980; Height = 560;
+            StartPosition = FormStartPosition.CenterParent;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MinimumSize = new Size(760, 420);
+            Font = new Font("Microsoft YaHei UI", 9f);
+            Core.ApplyIcon(this);
+
+            lv = new ListView();
+            lv.SetBounds(12, 12, 940, 440);
+            lv.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            lv.View = View.Details;
+            lv.FullRowSelect = true;
+            lv.GridLines = true;
+            lv.HideSelection = false;
+            lv.MultiSelect = false;
+            lv.Columns.Add("时间", 138);
+            lv.Columns.Add("来源", 58);
+            lv.Columns.Add("仓库", 250);
+            lv.Columns.Add("文件", 200);
+            lv.Columns.Add("大小", 76);
+            lv.Columns.Add("状态", 60);
+            lv.SelectedIndexChanged += delegate { UpdatePath(); };
+            lv.DoubleClick += delegate { OpenFolder(); };
+
+            entries = Core.LoadHistory();
+            foreach (Core.HistoryEntry e in entries)
+            {
+                bool exists = false;
+                try { exists = File.Exists(e.FullPath); } catch { }
+                ListViewItem it = new ListViewItem(e.Time ?? "");
+                it.SubItems.Add(e.Src == "ms" ? "魔塔" : (e.Src == "cv" ? "C站" : "HF"));
+                it.SubItems.Add(e.Repo ?? "");
+                it.SubItems.Add(e.SaveAs ?? "");
+                it.SubItems.Add(Core.FormatSize(e.Size));
+                it.SubItems.Add(exists ? "在" : "已删");
+                it.Tag = e;
+                lv.Items.Add(it);
+            }
+
+            lblPath = new Label();
+            lblPath.SetBounds(12, 460, 940, 20);
+            lblPath.AutoEllipsis = true;
+            lblPath.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
+            lblPath.Text = "";
+
+            btnOpen = new Button(); btnOpen.Text = "打开文件夹"; btnOpen.SetBounds(600, 490, 110, 30);
+            btnOpen.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            btnOpen.Click += delegate { OpenFolder(); };
+            btnAgain = new Button(); btnAgain.Text = "再次下载"; btnAgain.SetBounds(720, 490, 110, 30);
+            btnAgain.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            btnAgain.Click += delegate { DownloadAgain(); };
+            btnClose = new Button(); btnClose.Text = "关闭"; btnClose.SetBounds(840, 490, 90, 30);
+            btnClose.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            btnClose.DialogResult = DialogResult.Cancel;
+            CancelButton = btnClose;
+
+            Controls.AddRange(new Control[] { lv, lblPath, btnOpen, btnAgain, btnClose });
+            UpdatePath();
+        }
+
+        Core.HistoryEntry Selected()
+        {
+            if (lv.SelectedItems.Count == 0) return null;
+            return lv.SelectedItems[0].Tag as Core.HistoryEntry;
+        }
+
+        void UpdatePath()
+        {
+            Core.HistoryEntry e = Selected();
+            lblPath.Text = e != null ? e.FullPath :
+                (entries.Count == 0 ? "还没有下载历史记录（下载成功或已存在跳过后会自动记一条）。"
+                                    : "选中一条可看完整路径；双击或用按钮打开所在文件夹 / 再次下载。");
+        }
+
+        void OpenFolder()
+        {
+            Core.HistoryEntry e = Selected();
+            if (e == null) { MessageBox.Show(this, "先在列表里选中一条记录。", "提示"); return; }
+            string full = e.FullPath;
+            try
+            {
+                if (!Directory.Exists(e.Dir))
+                {
+                    MessageBox.Show(this, "文件夹不存在（可能被移动或删掉了）：\r\n" + e.Dir, "提示");
+                    return;
+                }
+                ProcessStartInfo psi = new ProcessStartInfo("explorer.exe");
+                psi.Arguments = File.Exists(full) ? ("/select,\"" + full + "\"") : ("\"" + e.Dir + "\"");
+                psi.UseShellExecute = true;
+                Process.Start(psi);
+            }
+            catch (Exception ex) { MessageBox.Show(this, "打不开文件夹：" + ex.Message, "提示"); }
+        }
+
+        void DownloadAgain()
+        {
+            Core.HistoryEntry e = Selected();
+            if (e == null) { MessageBox.Show(this, "先在列表里选中一条记录。", "提示"); return; }
+            Core.JobItem job = new Core.JobItem();
+            job.Kind = "repo";
+            job.Src = string.IsNullOrEmpty(e.Src) ? "hf" : e.Src;
+            job.Repo = e.Repo ?? "";
+            Core.JobFile jf = new Core.JobFile();
+            jf.Repo = e.Repo; jf.Path = e.Path; jf.SaveAs = e.SaveAs; jf.Dir = e.Dir;
+            jf.Url = e.Url; jf.Size = e.Size; jf.Hash = e.Hash; jf.Revision = e.Revision;
+            job.Files.Add(jf);
+            List<Core.JobItem> q = Core.LoadQueue();
+            bool dup = false;
+            foreach (Core.JobItem x in q) if (Core.SameJob(x, job)) { dup = true; break; }
+            if (!dup) q.Add(job);
+            Core.SaveQueue(q);
+            AddedToQueue = true;
+            MessageBox.Show(this, dup ? "这个文件已经在批量队列里了。" : "已加入批量队列。\r\n\r\n打开「批量队列」点开始即可重新下载。", "再次下载", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            DialogResult = DialogResult.OK;
+        }
+    }
+
     class SearchForm : Form
     {
         ListView lv;
         List<Core.SearchHit> hits;
         public Core.SearchHit Picked;
+        public List<Core.SearchHit> PickedMany;
 
         public SearchForm(List<Core.SearchHit> results, string query, string errorNote)
         {
@@ -3698,8 +4029,9 @@ namespace LocModelDownloader
             lv.FullRowSelect = true;
             lv.GridLines = true;
             lv.HideSelection = false;
-            lv.Columns.Add("来源", 64);
-            lv.Columns.Add("仓库（双击或点选用填入）", 500);
+            lv.CheckBoxes = true;
+            lv.Columns.Add("来源", 86);
+            lv.Columns.Add("仓库（勾选可多选；双击/选用填单个）", 476);
             lv.Columns.Add("模型大小", 104);
             lv.Columns.Add("下载", 96);
             lv.Columns.Add("赞", 56);
@@ -3719,22 +4051,27 @@ namespace LocModelDownloader
 
             Label tip = new Label();
             tip.Text = (string.IsNullOrEmpty(errorNote) ? "" : ("部分来源失败：" + errorNote + "；")) +
-                       "共 " + hits.Count + " 条（按下载量排）；选中一行点「选用」，会自动填入仓库并切换来源";
+                       "共 " + hits.Count + " 条（按下载量排）；勾选多个点「加入批量队列」，或选中一行点「选用」填到主界面";
             tip.SetBounds(12, tipTop, cw - 24, 20);
             tip.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom;
 
-            Button ok = new Button(); ok.Text = "选用";
-            ok.SetBounds(cw - margin - btnW2 - gap - btnW1, btnTop, btnW1, btnH);
-            ok.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
-            ok.Click += delegate { Choose(); };
+            int btnWm = 110;
             Button close = new Button(); close.Text = "关闭";
             close.SetBounds(cw - margin - btnW2, btnTop, btnW2, btnH);
             close.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
             close.DialogResult = DialogResult.Cancel;
+            Button many = new Button(); many.Text = "加入批量队列";
+            many.SetBounds(cw - margin - btnW2 - gap - btnWm, btnTop, btnWm, btnH);
+            many.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            many.Click += delegate { ChooseMany(); };
+            Button ok = new Button(); ok.Text = "选用";
+            ok.SetBounds(cw - margin - btnW2 - gap - btnWm - gap - btnW1, btnTop, btnW1, btnH);
+            ok.Anchor = AnchorStyles.Right | AnchorStyles.Bottom;
+            ok.Click += delegate { Choose(); };
 
             AcceptButton = ok;
             CancelButton = close;
-            Controls.AddRange(new Control[] { lv, tip, ok, close });
+            Controls.AddRange(new Control[] { lv, tip, ok, many, close });
         }
 
         void Choose()
@@ -3745,6 +4082,28 @@ namespace LocModelDownloader
                 return;
             }
             Picked = lv.SelectedItems[0].Tag as Core.SearchHit;
+            DialogResult = DialogResult.OK;
+        }
+
+        void ChooseMany()
+        {
+            List<Core.SearchHit> picks = new List<Core.SearchHit>();
+            foreach (ListViewItem it in lv.CheckedItems)
+            {
+                Core.SearchHit h = it.Tag as Core.SearchHit;
+                if (h != null) picks.Add(h);
+            }
+            if (picks.Count == 0 && lv.SelectedItems.Count > 0)
+            {
+                Core.SearchHit h = lv.SelectedItems[0].Tag as Core.SearchHit;
+                if (h != null) picks.Add(h);
+            }
+            if (picks.Count == 0)
+            {
+                MessageBox.Show(this, "先勾选要加入队列的模型（可以勾多个），再点「加入批量队列」。", "提示");
+                return;
+            }
+            PickedMany = picks;
             DialogResult = DialogResult.OK;
         }
     }
@@ -3882,14 +4241,14 @@ namespace LocModelDownloader
 
             chkShutdown = new CheckBox();
             chkShutdown.Text = "全部完成后关机";
-            chkShutdown.SetBounds(16, 380, 200, 24);
+            chkShutdown.SetBounds(16, 392, 200, 24);
 
-            lblStatus = new Label(); lblStatus.SetBounds(16, 408, 716, 20);
+            lblStatus = new Label(); lblStatus.SetBounds(16, 420, 716, 20);
             lblStatus.Text = "就绪";
             lblStatus.ForeColor = Color.FromArgb(20, 90, 160);
 
             Label l3 = new Label();
-            l3.SetBounds(16, 432, 716, 80);
+            l3.SetBounds(16, 444, 716, 72);
             l3.ForeColor = Color.Gray;
             l3.Text = "说明：每次下载失败/暂停都会保留 aria2 的 .aria2 断点文件，下次点「开始 / 继续」会从断点续传；\r\n" +
                       "关闭工具再打开，队列会保留，并会提示你继续上次没下完的任务。\r\n" +
@@ -4717,6 +5076,9 @@ namespace LocModelDownloader
             btnAce = new Button(); btnAce.Text = "接管 ACE Music"; btnAce.SetBounds(648, 230, 110, 26);
             btnAce.Click += delegate { TakeoverAce(); };
 
+            btnHistory = new Button(); btnHistory.Text = "下载历史"; btnHistory.SetBounds(648, 258, 110, 26);
+            btnHistory.Click += delegate { ShowHistory(); };
+
             btnResume = new Button(); btnResume.Text = "继续未完成"; btnResume.SetBounds(600, 390, 158, 26);
             btnResume.Click += delegate
             {
@@ -4756,7 +5118,7 @@ namespace LocModelDownloader
             lblVersion.ForeColor = Color.FromArgb(120, 120, 130);
 
             Controls.AddRange(new Control[] {
-                l1, txtRepo, l2, cboSource, txtMirror, btnList, lSearch, txtSearch, btnSearch, btnToken, btnRepoView, btnDir, btnQueue, btnVerify, l3, clb, pnlBrand,
+                l1, txtRepo, l2, cboSource, txtMirror, btnList, lSearch, txtSearch, btnSearch, btnToken, btnRepoView, btnDir, btnQueue, btnVerify, btnHistory, l3, clb, pnlBrand,
                 btnAll, btnNone, chkAuto, chkShutdown, btnStart, btnCancel, btnTakeover, btnAce, btnResume, btnRecipe, lblTarget, lblStatus, txtLog, lblVersion
             });
 
@@ -4880,6 +5242,7 @@ namespace LocModelDownloader
         Button btnDir;
         Button btnQueue;
         Button btnVerify;
+        Button btnHistory;
 
         string hfMirror = Core.DefaultMirror;
 
@@ -5036,6 +5399,7 @@ namespace LocModelDownloader
             if (btnSearch != null) btnSearch.Enabled = !b;
             btnQueue.Enabled = !b;
             btnVerify.Enabled = !b;
+            if (btnHistory != null) btnHistory.Enabled = !b;
             btnDir.Enabled = !b;
             if (chkShutdown != null) chkShutdown.Enabled = !b;
             btnRecipe.Enabled = !b;
@@ -5250,6 +5614,20 @@ namespace LocModelDownloader
             if (!IsDisposed) MessageBox.Show(this, "ACE Music 接管结束：成功 " + ok + "，失败 " + fail, "完成");
         }
 
+        void ShowHistory()
+        {
+            if (busy) return;
+            using (HistoryForm hf = new HistoryForm())
+            {
+                hf.ShowDialog(this);
+                if (hf.AddedToQueue && !IsDisposed)
+                {
+                    using (QueueForm qf = new QueueForm(modelsDir, EffectiveHfMirror, ""))
+                        qf.ShowDialog(this);
+                }
+            }
+        }
+
         void OpenRecipe(string selectId)
         {
             using (RecipeForm rf = new RecipeForm(modelsDir, EffectiveHfMirror, LogUi, selectId))
@@ -5413,12 +5791,88 @@ namespace LocModelDownloader
             lblStatus.Text = "搜到 " + hits.Count + " 个候选：" + q;
             using (SearchForm sf = new SearchForm(hits, q, errs.Count > 0 ? string.Join("；", errs.ToArray()) : null))
             {
-                if (sf.ShowDialog(this) == DialogResult.OK && sf.Picked != null)
+                if (sf.ShowDialog(this) != DialogResult.OK) return;
+                if (sf.PickedMany != null && sf.PickedMany.Count > 0)
+                {
+                    AddSearchHitsToQueue(sf.PickedMany);
+                    return;
+                }
+                if (sf.Picked != null)
                 {
                     txtRepo.Text = sf.Picked.Repo;
                     cboSource.SelectedIndex = sf.Picked.Src == Source.MS ? 1 : 0;
                     LoadList();
                 }
+            }
+        }
+
+        // 把搜索勾选的多个模型解析成队列任务（默认量化规则同「批量队列」手动输入 owner/repo）
+        async void AddSearchHitsToQueue(List<Core.SearchHit> picks)
+        {
+            if (picks == null || picks.Count == 0 || busy) return;
+            string mirror = EffectiveHfMirror;
+            string md = modelsDir;
+            SetBusyUi(true);
+            lblStatus.Text = "正在把 " + picks.Count + " 个模型加入批量队列…";
+            int added = 0, dup = 0, fail = 0;
+            StringBuilder elog = new StringBuilder();
+            try
+            {
+                await Task.Run(() =>
+                {
+                    List<Core.JobItem> q = Core.LoadQueue();
+                    foreach (Core.SearchHit h in picks)
+                    {
+                        try
+                        {
+                            Core.JobItem job = Core.ResolveRepoJob(h.Src, mirror, h.Repo, "", md, null);
+                            if (job == null || job.Files.Count == 0)
+                            {
+                                fail++;
+                                elog.AppendLine("× " + h.Repo + "：没解析出文件");
+                                continue;
+                            }
+                            if (h.Src == Source.HF)
+                            {
+                                string recName = Core.RecipeNameForComponent(job.Repo, job.Files[0].SaveAs);
+                                if (recName != null)
+                                {
+                                    fail++;
+                                    elog.AppendLine("× " + h.Repo + "：是图片/视频模型，请用「图片/视频配方下载」");
+                                    continue;
+                                }
+                            }
+                            bool isDup = false;
+                            foreach (Core.JobItem e in q) if (Core.SameJob(e, job)) { isDup = true; break; }
+                            if (isDup) { dup++; elog.AppendLine("· " + h.Repo + "：已在队列中，跳过"); continue; }
+                            q.Add(job);
+                            added++;
+                            elog.AppendLine("+ " + job.Title);
+                        }
+                        catch (Exception ex)
+                        {
+                            fail++;
+                            elog.AppendLine("× " + h.Repo + "：" + ex.Message);
+                        }
+                    }
+                    Core.SaveQueue(q);
+                });
+            }
+            catch (Exception ex) { elog.AppendLine("× 队列写入失败：" + ex.Message); }
+            SetBusyUi(false);
+            if (IsDisposed) return;
+            LogUi("=== 加入批量队列：新增 " + added + "，重复 " + dup + "，失败 " + fail);
+            if (elog.Length > 0) LogUi(elog.ToString().TrimEnd());
+            lblStatus.Text = "已加入批量队列：新增 " + added + " 项，重复 " + dup + "，失败 " + fail;
+            if (added > 0 &&
+                MessageBox.Show(this, "已加入批量队列 " + added + " 项" +
+                    (dup > 0 ? "（重复跳过 " + dup + "）" : "") +
+                    (fail > 0 ? "（失败 " + fail + "）" : "") +
+                    "。\r\n\r\n现在打开「批量队列」吗？", "已加入队列",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+            {
+                using (QueueForm qf = new QueueForm(modelsDir, EffectiveHfMirror, ""))
+                    qf.ShowDialog(this);
             }
         }
 
@@ -5805,6 +6259,19 @@ namespace LocModelDownloader
                 Console.WriteLine("LocModelDownloader v" + Core.VersionText);
                 return 0;
             }
+            if (args.Length > 0 && args[0] == "--history")
+            {
+                int n = 20;
+                if (args.Length > 1) int.TryParse(args[1], out n);
+                List<Core.HistoryEntry> hs = Core.LoadHistory();
+                Console.WriteLine("history=" + (Core.HistoryFile() ?? "(none)") + "  entries=" + hs.Count);
+                for (int i = 0; i < hs.Count && i < n; i++)
+                {
+                    Core.HistoryEntry e = hs[i];
+                    Console.WriteLine(e.Time + "\t" + e.Src + "\t" + e.Repo + "\t" + e.SaveAs + "\t" + Core.FormatSize(e.Size) + "\t" + e.FullPath);
+                }
+                return 0;
+            }
             if (args.Length > 0 && args[0] == "--list")
             {
                 if (args.Length < 2) { Console.WriteLine("usage: --list <repo>"); return 2; }
@@ -5889,6 +6356,7 @@ namespace LocModelDownloader
                 Console.WriteLine("dir=" + scan.Dir);
                 Console.WriteLine("ace_exe=" + (scan.Exe ?? "(not found)"));
                 Console.WriteLine("catalog=" + scan.CatalogCount);
+                Console.WriteLine("specs=" + scan.SpecCount);
                 foreach (Core.Partial p in scan.Parts)
                 {
                     Console.WriteLine("part: " + p.RelPath + "  size=" + p.Downloaded + (p.Expected > 0 ? "/" + p.Expected : ""));
